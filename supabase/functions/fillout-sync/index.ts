@@ -22,6 +22,7 @@ function parse(qs: Q[]) {
   const row: Record<string, string> = {};
   const guests: Guest[] = [];
   let g: Guest | null = null;
+  const titles: string[] = []; // "Designation/Title", "Designation/Title (1)"… in form order = guest 1, 2…
   const answers = qs
     .filter((q) => q.type !== "Captcha")
     .map((q) => ({ q: clean(q.name), type: q.type, value: q.value ?? null }));
@@ -34,7 +35,7 @@ function parse(qs: Q[]) {
       else if (guests[idx]) { g = guests[idx]; if (/bio/.test(part)) g.bio = v ?? null; if (/headshot|photo/.test(part)) g.headshot = v ?? null; }
       continue;
     }
-    if (/^designation|^title|job title/i.test(n) && g && !g.title) { g.title = text(v); continue; }
+    if (/^designation|^title\b|job title/i.test(n)) { titles.push(text(v)); continue; }
     if (/^phone/i.test(n) && g && !g.phone && /\(\d\)/.test(n)) { g.phone = text(v); continue; }
     if (/^business name|company name|organi[sz]ation name/i.test(n) && !row.business_name) row.business_name = text(v);
     else if (/founder/i.test(n) && !row.founder_name) row.founder_name = text(v);
@@ -44,6 +45,7 @@ function parse(qs: Q[]) {
     else if (/province|state/i.test(n) && !row.province) row.province = text(v);
     else if (/employees/i.test(n) && !row.employees) row.employees = text(v);
   }
+  guests.forEach((x, i) => { if (x && !x.title) x.title = titles[i] || ""; });
   return { ...row, guests: guests.filter(Boolean), answers };
 }
 
@@ -64,17 +66,16 @@ Deno.serve(async (req) => {
   for (const f of forms ?? []) {
     try {
       const after = f.last_synced_at ? new Date(new Date(f.last_synced_at).getTime() - 2 * 864e5).toISOString() : "";
-      let offset = 0, total = 1, copied = 0;
+      let offset = 0, copied = 0;
       const startedAt = new Date().toISOString();
-      while (offset < total) {
+      for (;;) {
         const qs = new URLSearchParams({ limit: "150", offset: String(offset), sort: "asc" });
         if (after) qs.set("afterDate", after);
         const r = await fetch(`https://api.fillout.com/v1/api/forms/${f.id}/submissions?${qs}`, {
           headers: { Authorization: `Bearer ${apiKey}` },
         });
         if (!r.ok) throw new Error(`Fillout ${r.status}: ${(await r.text()).slice(0, 200)}`);
-        const body = await r.json() as { responses: Sub[]; totalResponses: number };
-        total = body.totalResponses ?? 0;
+        const body = await r.json() as { responses: Sub[] };
         const rows = (body.responses ?? []).map((s) => ({
           id: s.submissionId, form_id: f.id, brand: f.brand, submitted_at: s.submissionTime,
           synced_at: new Date().toISOString(), ...parse(s.questions ?? []),
@@ -85,7 +86,7 @@ Deno.serve(async (req) => {
         }
         copied += rows.length;
         offset += 150;
-        if (!rows.length) break;
+        if (rows.length < 150) break; // last page
       }
       await db.from("forms").update({ last_synced_at: startedAt }).eq("id", f.id);
       result[f.brand] = copied;
