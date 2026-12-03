@@ -21,7 +21,11 @@ const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('pcrm_'
 
 let sb = null, forms = [], subs = [], runs = [], docs = [], live = false, busy = false;
 const DOCK = { sk_main: 'Raw document', host: 'Host questions', guest: 'Guest questions' };
-const dui = { q: '', show: 'active', brand: store.get('podBrand', 'CanadianSME'), owner: '', tab: 'podcast', kind: '' };
+const gb = { brand: store.get('gbrand', 'CanadianSME') }; // one brand for the whole admin panel ('' = all brands)
+const dui = { q: '', show: 'active', get brand() { return gb.brand; }, owner: '', kind: '' };
+const cui = { q: '', status: '' };
+const ICONS = { podcast: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>', email: '<path d="M4 4h16v16H4z"/><path d="m4 6 8 7 8-7"/>', article: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>' };
+const ico = (k) => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k]}</svg>`;
 let eps = [], working = '';
 // The podcast journey, in order (team = who acts at that step)
 const STAGES = [
@@ -31,7 +35,7 @@ const STAGE = Object.fromEntries(STAGES.map(([k, n, t], i) => [k, { n, t, i }]))
 const SALES = ['Rubeena', 'Sagarika', 'Sadiya'];
 const EDITORS = ['Editor 1', 'Editor 2', 'Editor 3'];
 const MODEL_MODES = { zoom: 'Zoom', studio: 'In studio', in_person: 'In person / event' };
-const ui = { brand: store.get('brand', 'CanadianSME'), type: 'podcast', form: '', status: '', q: '', page: 0, navOpen: store.get('navOpen', true) };
+const ui = { brand: store.get('gbrand', 'CanadianSME'), type: 'podcast', form: '', status: '', q: '', page: 0, navOpen: store.get('navOpen', true) };
 // Find leads: saved filters
 const lf = Object.assign({ q: '', brands: [], types: [], industries: [], sizes: [], provinces: [], from: '', to: '', status: '', email: true, dedupe: true }, store.get('leads', {}));
 const sel = new Set();
@@ -135,25 +139,32 @@ function demo() {
 }
 
 // ---------- views ----------
-function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; if (h.startsWith('p-') || h.startsWith('d-')) return ['pod', h.slice(2)]; if (h === 'docs') return ['podcast', null]; return [['settings', 'leads', 'podcast'].includes(h) ? h : 'list', null]; }
+function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; if (h.startsWith('p-') || h.startsWith('d-')) return ['pod', h.slice(2)]; if (h === 'docs') return ['podcast', null]; return [['settings', 'leads', 'podcast', 'email', 'articles'].includes(h) ? h : 'list', null]; }
 
 function render() {
   const [v, id] = route();
   const nNew = (b) => subs.filter((s) => s.status === 'new' && (!b || s.brand === b)).length;
   const shown = BRANDS.filter((b) => forms.some((f) => f.brand === b && f.active) || subs.some((s) => s.brand === b));
   const onList = v === 'list';
-  const todo = subs.filter((s) => s.category === 'podcast' && s.brand === dui.brand && podStage(s) === 'new').length;
-  $('nav3').innerHTML = `<a href="#podcast" ${v === 'podcast' || v === 'pod' ? 'aria-current="page"' : ''}>Podcast${todo ? `<span class="n">${todo}</span>` : ''}</a>`;
+  const inB = (s) => !gb.brand || s.brand === gb.brand;
+  const todo = subs.filter((s) => s.category === 'podcast' && inB(s) && podStage(s) === 'new').length;
+  const nCat = (c) => subs.filter((s) => s.category === c && inB(s) && s.status === 'new').length;
+  const shownB = BRANDS.filter((b) => subs.some((s) => s.brand === b));
+  $('gbrand').innerHTML = `<option value="">All brands</option>` + shownB.map((b) => `<option ${gb.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('');
+  const item = (href, k, label, n, on) => `<a href="#${href}" ${on ? 'aria-current="page"' : ''}>${ico(k)}<span class="lbl">${label}</span>${n ? `<span class="n">${n}</span>` : ''}</a>`;
+  $('nav3').innerHTML = item('podcast', 'podcast', 'Podcast', todo, v === 'podcast' || v === 'pod')
+    + item('email', 'email', 'Email interview', nCat('email_interview'), v === 'email')
+    + item('articles', 'article', 'Articles', nCat('article'), v === 'articles');
   $('navhead').setAttribute('aria-expanded', ui.navOpen);
   $('nav').hidden = !ui.navOpen;
   $('nav').innerHTML = shown.map((b) => { const n = nNew(b); return `<a href="#" data-nav="${esc(b)}" ${onList && ui.brand === b ? 'aria-current="page"' : ''}>${esc(b)}${n ? `<span class="n">${n}</span>` : ''}</a>`; }).join('')
     + `<a href="#leads" class="special" ${v === 'leads' ? 'aria-current="page"' : ''}>Find leads</a>`
     + `<a href="#" data-nav="" class="special" ${onList && !ui.brand ? 'aria-current="page"' : ''}>All forms${nNew() ? `<span class="n">${nNew()}</span>` : ''}</a>`;
-  $('nav2').innerHTML = `<a href="#settings" ${v === 'settings' ? 'aria-current="page"' : ''}>Settings</a>`;
-  const th = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-  document.querySelectorAll('[data-theme-set]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.themeSet === th));
+  $('settingsLink').toggleAttribute('aria-current', v === 'settings');
   if (v === 'leads') return leads();
   if (v === 'podcast') return podList();
+  if (v === 'email') return catList('email_interview');
+  if (v === 'articles') return catList('article');
   if (v === 'pod') return podPage(id);
   if (v === 'settings') return settings();
   if (v === 'record') return record(id);
@@ -273,11 +284,6 @@ const guestOf = (s) => (s.guests || []).map((g) => g.name).join(', ') || s.found
 const when2 = (t) => t ? new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 
 function podList() {
-  const tabs = `<div class="tabs">${[['podcast', 'Podcast'], ['email', 'Email interview'], ['article', 'Articles']].map(([k, n]) => `<button data-ptab="${k}" aria-pressed="${dui.tab === k}">${n}</button>`).join('')}</div>`;
-  if (dui.tab !== 'podcast') {
-    $('main').innerHTML = `<div class="top"><h1>Podcast</h1></div><div class="tabrow">${tabs}</div><div class="empty">${dui.tab === 'email' ? 'Email interview' : 'Article'} journeys come next — same steps, set up after the podcast flow is final.</div>`;
-    return;
-  }
   const q = dui.q.toLowerCase();
   const pods = subs.filter((s) => s.category === 'podcast' && (!dui.brand || s.brand === dui.brand)).map((s) => ({ s, st: podStage(s), e: epOf(s.id) }));
   const inShow = (x) => dui.show === 'active' ? !['earlier', 'published', 'declined'].includes(x.st) : dui.show === 'all' ? true : x.st === dui.show;
@@ -287,11 +293,9 @@ function podList() {
   const chip = (k, label, c) => `<button data-pshow="${k}" aria-pressed="${dui.show === k}">${label}${c ? `<span class="c">${c}</span>` : ''}</button>`;
   const keep = document.activeElement?.id === 'dq';
   const ticks = (s) => ['sk_main', 'host', 'guest'].map((k) => docsFor(s.id).some((d) => d.kind === k) ? '<span class="ok">●</span>' : '<span class="no">○</span>').join('');
-  $('main').innerHTML = `<div class="top"><h1>Podcast</h1><span class="stats">${n('new')} waiting for documents · ${pods.filter((x) => !['earlier', 'new', 'published', 'declined'].includes(x.st)).length} in progress · ${n('published')} published</span></div>
-  <div class="tabrow">${tabs}</div>
+  $('main').innerHTML = `<div class="top"><div><h1>Podcast</h1><p class="sub">${esc(gb.brand || 'All brands')}</p></div><span class="stats">${n('new')} waiting for documents · ${pods.filter((x) => !['earlier', 'new', 'published', 'declined'].includes(x.st)).length} in progress · ${n('published')} published</span></div>
   <div class="chips stagechips">${chip('active', 'Active', pods.filter((x) => !['earlier', 'published', 'declined'].includes(x.st)).length)}${STAGES.map(([k, nm]) => chip(k, nm, n(k))).join('')}${chip('declined', 'Declined', n('declined'))}${chip('earlier', 'Earlier', n('earlier'))}</div>
   <div class="bar"><input id="dq" placeholder="Search guest, company, email" value="${esc(dui.q)}" aria-label="Search">
-    <select id="dbrand" aria-label="Brand"><option value="">All brands</option>${BRANDS.filter((b) => subs.some((s) => s.brand === b && s.category === 'podcast')).map((b) => `<option ${dui.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
     <select id="downer" aria-label="Follow-up by"><option value="">Everyone following up</option>${SALES.map((p) => `<option ${dui.owner === p ? 'selected' : ''}>${p}</option>`).join('')}<option value="-" ${dui.owner === '-' ? 'selected' : ''}>Not assigned</option></select></div>
   ${rows.length ? `<div class="tbl"><table><thead><tr><th>Form</th><th>Guest</th><th>Company</th><th>Step</th><th>Follow-up by</th><th>Recording</th><th title="Raw · Host · Guest">Docs</th></tr></thead><tbody>
   ${rows.map(({ s, st, e }) => `<tr data-pod="${esc(s.id)}" class="${st === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(guestOf(s))}</b></td><td>${esc(s.business_name)}</td><td><span class="spill s-${st}">${esc(stageName(st))}</span></td><td>${esc(e?.sales_owner || '')}</td><td class="d">${e?.recording_at ? `${esc(MODEL_MODES[e.mode] || '')}<small>${esc(when2(e.recording_at))}</small>` : ''}</td><td class="ticks">${ticks(s)}</td></tr>`).join('')}
@@ -443,6 +447,22 @@ function fmtDoc(t) {
   }).join('');
 }
 
+// Email interview and Articles: the brand's submissions (their journeys come next)
+function catList(cat) {
+  const title = cat === 'article' ? 'Articles' : 'Email interview';
+  const q = cui.q.toLowerCase();
+  const all = subs.filter((s) => s.category === cat && (!gb.brand || s.brand === gb.brand));
+  const rows = all.filter((s) => (!cui.status || s.status === cui.status) && (!q || [s.business_name, s.founder_name, s.email].join(' ').toLowerCase().includes(q))).slice(0, 300);
+  const keep = document.activeElement?.id === 'cq';
+  $('main').innerHTML = `<div class="top"><div><h1>${title}</h1><p class="sub">${esc(gb.brand || 'All brands')}</p></div><span class="stats">${all.filter((s) => s.status === 'new').length} new · ${all.length.toLocaleString()} total</span></div>
+  <div class="note">The ${title.toLowerCase()} journey (drafts, sales, client approval, publish) is set up next, the same way as Podcast. For now, these are the forms.</div>
+  <div class="bar"><input id="cq" placeholder="Search business, person, email" value="${esc(cui.q)}" aria-label="Search"><select id="cst" aria-label="Status"><option value="">All statuses</option>${Object.entries(STATUS).map(([k, n]) => `<option value="${k}" ${cui.status === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+  ${rows.length ? `<div class="tbl"><table><thead><tr><th>Submitted</th><th>Business</th><th>Person</th><th>Email</th><th>Form</th>${gb.brand ? '' : '<th>Brand</th>'}<th>Status</th></tr></thead><tbody>
+  ${rows.map((s) => `<tr data-id="${esc(s.id)}" class="${s.status === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td>${s.status === 'new' ? '<i class="dot"></i>' : ''}<b>${esc(s.business_name || '—')}</b></td><td>${esc(s.founder_name || '')}</td><td>${esc(s.email)}</td><td class="fn">${esc(formName(s.form_id))}</td>${gb.brand ? '' : `<td>${esc(s.brand)}</td>`}<td><span class="pill ${esc(s.status)}">${esc(STATUS[s.status])}</span></td></tr>`).join('')}
+  </tbody></table></div>` : `<div class="empty">No ${title.toLowerCase()} forms for ${esc(gb.brand || 'any brand')} yet.</div>`}`;
+  if (keep) { const i = $('cq'); i.focus({ preventScroll: true }); i.setSelectionRange(i.value.length, i.value.length); }
+}
+
 function fileLinks(v, img) {
   const arr = Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : [];
   return arr.filter((f) => safe(f.url)).map((f) => img ? `<a href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt="${esc(f.filename || 'image')}" loading="lazy"></a>` : `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.filename || 'Open file')}</a>`).join(' ');
@@ -493,8 +513,7 @@ function settings() {
 // ---------- events ----------
 document.addEventListener('click', (e) => {
   if (e.target.closest('#navhead')) { ui.navOpen = !ui.navOpen; store.set('navOpen', ui.navOpen); return render(); }
-  const th = e.target.closest('[data-theme-set]');
-  if (th) { document.documentElement.dataset.theme = th.dataset.themeSet; store.set('theme', th.dataset.themeSet); return render(); }
+  if (e.target.closest('#themeBtn')) { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; store.set('theme', t); return; }
   const chip = e.target.closest('[data-lf]');
   if (chip) { const arr = lf[chip.dataset.lf], v = chip.dataset.v; const k = arr.indexOf(v); k >= 0 ? arr.splice(k, 1) : arr.push(v); saveLf(); return leads(); }
   const clr = e.target.closest('[data-lfclear]');
@@ -503,10 +522,9 @@ document.addEventListener('click', (e) => {
   if (e.target.id === 'dlall') return csv(leadRows());
   if (e.target.id === 'dlsel') return csv(leadRows().filter((s) => sel.has(s.id)));
   const nav = e.target.closest('[data-nav]');
-  if (nav) { e.preventDefault(); ui.brand = nav.dataset.nav; ui.type = 'podcast'; ui.form = ''; ui.page = 0; store.set('brand', ui.brand); if (location.hash && location.hash !== '#') location.hash = ''; else render(); scrollTo(0, 0); return; }
+  if (nav) { e.preventDefault(); ui.brand = nav.dataset.nav; gb.brand = nav.dataset.nav; ui.type = 'podcast'; ui.form = ''; ui.page = 0; store.set('gbrand', ui.brand); if (location.hash && location.hash !== '#') location.hash = ''; else render(); scrollTo(0, 0); return; }
   const pr = e.target.closest('tr[data-pod]'); if (pr) { dui.kind = ''; location.hash = 'p-' + pr.dataset.pod; return; }
   const ps = e.target.closest('[data-pshow]'); if (ps) { dui.show = ps.dataset.pshow; return podList(); }
-  const pt = e.target.closest('[data-ptab]'); if (pt) { dui.tab = pt.dataset.ptab; return podList(); }
   const dk = e.target.closest('[data-dkind]'); if (dk) { dui.kind = dk.dataset.dkind; return podPage(route()[1]); }
   const sp = e.target.closest('[data-step]'); if (sp) { sp.disabled = true; return podAction(sp.dataset.step); }
   if (e.target.closest('#gen')) return generate();
@@ -525,10 +543,11 @@ document.addEventListener('click', (e) => {
   if (t.id === 'saveNotes') { save(id, { notes: $('notes').value }).then(() => toast('Notes saved')).catch((er) => toast('Error: ' + er.message)); return; }
   if (t.id === 'logout') sb.auth.signOut().then(() => location.reload());
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'dq') { dui.q = e.target.value; return podList(); } if (e.target.id === 'lq') { lf.q = e.target.value; saveLf(); return leads(); } if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
+document.addEventListener('input', (e) => { if (e.target.id === 'cq') { cui.q = e.target.value; return catList(route()[0] === 'articles' ? 'article' : 'email_interview'); } if (e.target.id === 'dq') { dui.q = e.target.value; return podList(); } if (e.target.id === 'lq') { lf.q = e.target.value; saveLf(); return leads(); } if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.id === 'dbrand') { dui.brand = el.value; store.set('podBrand', el.value); return podList(); }
+  if (el.id === 'cst') { cui.status = el.value; return catList(route()[0] === 'articles' ? 'article' : 'email_interview'); }
+  if (el.id === 'gbrand') { gb.brand = el.value; ui.brand = el.value; ui.form = ''; ui.page = 0; store.set('gbrand', el.value); return render(); }
   if (el.id === 'downer') { dui.owner = el.value; return podList(); }
   if (el.dataset.sel) { el.checked ? sel.add(el.dataset.sel) : sel.delete(el.dataset.sel); return leads(); }
   if (el.id === 'selall') { leadRows().slice(0, 500).forEach((s) => (el.checked ? sel.add(s.id) : sel.delete(s.id))); return leads(); }
