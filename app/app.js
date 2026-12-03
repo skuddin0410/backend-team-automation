@@ -266,8 +266,9 @@ const saveLf = () => store.set('leads', lf);
 const docsFor = (sid) => docs.filter((d) => d.submission_id === sid);
 const epOf = (sid) => eps.find((e) => e.submission_id === sid);
 // Stage: the journey record if there is one; leads already done in Rubeena's sheet count as "Earlier"; else Form received
-function podStage(s) { const e = epOf(s.id); if (e) return e.stage; return docsFor(s.id).some((d) => d.source === 'sheet') ? 'earlier' : 'new'; }
-const stageName = (k) => k === 'earlier' ? 'Earlier (in sheet)' : k === 'declined' ? 'Client declined' : STAGE[k]?.n || k;
+// Leads already handled in Rubeena's sheet, or older than 3 weeks with no journey, count as "Earlier"
+function podStage(s) { const e = epOf(s.id); if (e) return e.stage; return docsFor(s.id).some((d) => d.source === 'sheet') || Date.now() - new Date(s.submitted_at) > 21 * 864e5 ? 'earlier' : 'new'; }
+const stageName = (k) => k === 'earlier' ? 'Earlier' : k === 'declined' ? 'Client declined' : STAGE[k]?.n || k;
 const guestOf = (s) => (s.guests || []).map((g) => g.name).join(', ') || s.founder_name || s.business_name || '';
 const when2 = (t) => t ? new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 
@@ -288,7 +289,7 @@ function podList() {
   const ticks = (s) => ['sk_main', 'host', 'guest'].map((k) => docsFor(s.id).some((d) => d.kind === k) ? '<span class="ok">●</span>' : '<span class="no">○</span>').join('');
   $('main').innerHTML = `<div class="top"><h1>Podcast</h1><span class="stats">${n('new')} waiting for documents · ${pods.filter((x) => !['earlier', 'new', 'published', 'declined'].includes(x.st)).length} in progress · ${n('published')} published</span></div>
   <div class="tabrow">${tabs}</div>
-  <div class="chips stagechips">${chip('active', 'Active', pods.filter((x) => !['earlier', 'published', 'declined'].includes(x.st)).length)}${STAGES.map(([k, nm]) => chip(k, nm, n(k))).join('')}${chip('declined', 'Declined', n('declined'))}${chip('earlier', 'Earlier (in sheet)', n('earlier'))}</div>
+  <div class="chips stagechips">${chip('active', 'Active', pods.filter((x) => !['earlier', 'published', 'declined'].includes(x.st)).length)}${STAGES.map(([k, nm]) => chip(k, nm, n(k))).join('')}${chip('declined', 'Declined', n('declined'))}${chip('earlier', 'Earlier', n('earlier'))}</div>
   <div class="bar"><input id="dq" placeholder="Search guest, company, email" value="${esc(dui.q)}" aria-label="Search">
     <select id="dbrand" aria-label="Brand"><option value="">All brands</option>${BRANDS.filter((b) => subs.some((s) => s.brand === b && s.category === 'podcast')).map((b) => `<option ${dui.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
     <select id="downer" aria-label="Follow-up by"><option value="">Everyone following up</option>${SALES.map((p) => `<option ${dui.owner === p ? 'selected' : ''}>${p}</option>`).join('')}<option value="-" ${dui.owner === '-' ? 'selected' : ''}>Not assigned</option></select></div>
