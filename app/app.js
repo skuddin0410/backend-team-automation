@@ -19,7 +19,7 @@ const when = (t) => t ? new Date(t).toLocaleString(undefined, { month: 'short', 
 function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (e.style.display = 'none'), 3000); }
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('pcrm_' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('pcrm_' + k, JSON.stringify(v)); } catch {} } };
 
-let sb = null, forms = [], subs = [], runs = [], docs = [], team = [], mailboxes = [], settingsKV = {}, live = false, busy = false, TEAM = null;
+let sb = null, forms = [], subs = [], runs = [], docs = [], flags = new Map(), epMap = new Map(), team = [], mailboxes = [], settingsKV = {}, live = false, busy = false, TEAM = null;
 const DOCK = { sk_main: 'Raw document', host: 'Host questions', guest: 'Guest questions' };
 const gb = { brand: store.get('gbrand', 'CanadianSME') }; // one brand for the whole admin panel ('' = all brands)
 const dui = { q: '', show: 'active', get brand() { return gb.brand; }, owner: '', kind: '' };
@@ -63,22 +63,32 @@ const formName = (id) => forms.find((f) => f.id === id)?.name || '';
 
 // ---------- data ----------
 const COLS = 'id,form_id,brand,category,submitted_at,business_name,founder_name,email,phone,website,province,employees,status,guests,industry,employee_band,is_demo';
+// Everything in parallel; list rows come from a light view (guest names only, no file links)
+async function pages(table, cols, order) {
+  const key = table === 'podcast_doc_flags' ? 'submission_id' : 'id';
+  const { count, error } = await sb.from(table).select(key, { count: 'exact', head: true }); if (error) throw error;
+  const n = Math.max(1, Math.ceil((count || 0) / 1000));
+  const res = await Promise.all(Array.from({ length: n }, (_, i) => { let q = sb.from(table).select(cols); if (order) q = q.order(order, { ascending: false }).order('id'); else q = q.order(key); return q.range(i * 1000, i * 1000 + 999); }));
+  const bad = res.find((r) => r.error); if (bad) throw bad.error;
+  return res.flatMap((r) => r.data);
+}
 async function loadAll() {
   if (!LIVE) return demo();
-  const f = await sb.from('forms').select('*').order('name'); if (f.error) throw f.error; forms = f.data;
-  const all = [];
-  for (let from = 0; ; from += 1000) {
-    const r = await sb.from('submissions').select(COLS).order('submitted_at', { ascending: false }).range(from, from + 999);
-    if (r.error) throw r.error; all.push(...r.data); if (r.data.length < 1000) break;
-  }
-  subs = all;
-  const s = await sb.from('sync_runs').select('*').order('id', { ascending: false }).limit(10); runs = s.data || [];
-  docs = [];
-  for (let from = 0; ; from += 1000) { const d = await sb.from('podcast_docs').select('id,submission_id,kind,source,url').not('submission_id', 'is', null).range(from, from + 999); if (d.error) break; docs.push(...d.data); if (d.data.length < 1000) break; }
-  const e = await sb.from('podcast_episodes').select('*'); eps = e.data || [];
-  const t = await sb.from('team_members').select('*').order('role').order('name'); team = t.data || [];
-  const mb = await sb.from('sales_mailboxes').select('*').order('name'); mailboxes = mb.data || [];
-  const kv = await sb.from('app_settings').select('*'); settingsKV = Object.fromEntries((kv.data || []).map((r) => [r.key, r.value]));
+  const [f, all, s, fl, e, t, mb, kv] = await Promise.all([
+    sb.from('forms').select('*').order('name'),
+    pages('submission_rows', COLS, 'submitted_at'),
+    sb.from('sync_runs').select('*').order('id', { ascending: false }).limit(10),
+    pages('podcast_doc_flags', 'submission_id,raw,host,guest,from_sheet').catch(() => []),
+    sb.from('podcast_episodes').select('*'),
+    sb.from('team_members').select('*').order('role').order('name'),
+    sb.from('sales_mailboxes').select('*').order('name'),
+    sb.from('app_settings').select('*')]);
+  if (f.error) throw f.error;
+  forms = f.data; subs = all; runs = s.data || [];
+  flags = new Map(fl.map((x) => [x.submission_id, x]));
+  eps = e.data || []; epMap = new Map(eps.map((x) => [x.submission_id, x]));
+  team = t.data || []; mailboxes = mb.data || [];
+  settingsKV = Object.fromEntries((kv.data || []).map((r) => [r.key, r.value]));
 }
 async function getOne(id) {
   if (!LIVE) return subs.find((s) => s.id === id);
@@ -286,11 +296,11 @@ function csv(rows) {
 const saveLf = () => store.set('leads', lf);
 
 // ---------- Podcast: the journey from form to published ----------
-const docsFor = (sid) => docs.filter((d) => d.submission_id === sid);
-const epOf = (sid) => eps.find((e) => e.submission_id === sid);
+const flagOf = (sid) => flags.get(sid);
+const epOf = (sid) => epMap.get(sid);
 // Stage: the journey record if there is one; leads already done in Rubeena's sheet count as "Earlier"; else Form received
 // Leads already handled in Rubeena's sheet, or older than 3 weeks with no journey, count as "Earlier"
-function podStage(s) { const e = epOf(s.id); if (e) return e.stage; return docsFor(s.id).some((d) => d.source === 'sheet') || Date.now() - new Date(s.submitted_at) > 21 * 864e5 ? 'earlier' : 'new'; }
+function podStage(s) { const e = epOf(s.id); if (e) return e.stage; return flagOf(s.id)?.from_sheet || Date.now() - new Date(s.submitted_at) > 21 * 864e5 ? 'earlier' : 'new'; }
 const stageName = (k) => k === 'earlier' ? 'Earlier' : k === 'declined' ? 'Client declined' : STAGE[k]?.n || k;
 const guestOf = (s) => (s.guests || []).map((g) => g.name).join(', ') || s.founder_name || s.business_name || '';
 const when2 = (t) => t ? new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -304,7 +314,7 @@ function podList() {
   const n = (k) => pods.filter((x) => x.st === k).length;
   const chip = (k, label, c) => `<button data-pshow="${k}" aria-pressed="${dui.show === k}">${label}${c ? `<span class="c">${c}</span>` : ''}</button>`;
   const keep = document.activeElement?.id === 'dq';
-  const ticks = (s) => ['sk_main', 'host', 'guest'].map((k) => docsFor(s.id).some((d) => d.kind === k) ? '<span class="ok">●</span>' : '<span class="no">○</span>').join('');
+  const ticks = (s) => { const f = flagOf(s.id) || {}; return ['raw', 'host', 'guest'].map((k) => f[k] ? '<span class="ok">●</span>' : '<span class="no">○</span>').join(''); };
   $('main').innerHTML = `<div class="top"><div><h1>Podcast</h1><p class="sub">${esc(gb.brand || 'All brands')}</p></div><span class="stats">${n('new')} waiting for documents · ${pods.filter((x) => !['earlier', 'new', 'published', 'declined'].includes(x.st)).length} in progress · ${n('published')} published</span></div>
   <div class="chips stagechips">${chip('active', 'Active', pods.filter((x) => !['earlier', 'published', 'declined'].includes(x.st)).length)}${STAGES.map(([k, nm]) => chip(k, nm, n(k))).join('')}${chip('declined', 'Declined', n('declined'))}${chip('earlier', 'Earlier', n('earlier'))}</div>
   <div class="bar"><input id="dq" placeholder="Search guest, company, email" value="${esc(dui.q)}" aria-label="Search">
@@ -321,7 +331,7 @@ async function logStep(s, patch, note) {
     const r = await sb.from('podcast_episodes').upsert(row); if (r.error) throw r.error;
     const ev = await sb.from('podcast_events').insert({ submission_id: s.id, stage: patch.stage || null, note }); if (ev.error) throw ev.error;
   }
-  const i = eps.findIndex((e) => e.submission_id === s.id); i >= 0 ? Object.assign(eps[i], row) : eps.push({ stage: 'new', social_status: 'not_started', ...row });
+  const cur = epMap.get(s.id); if (cur) Object.assign(cur, row); else { const n = { stage: 'new', social_status: 'not_started', ...row }; eps.push(n); epMap.set(s.id, n); }
   toast(note);
 }
 
@@ -333,7 +343,7 @@ async function podPage(id) {
     if (LIVE) {
       const [r1, r2] = await Promise.all([sb.from('podcast_docs').select('*').eq('submission_id', id).order('updated_at', { ascending: false }), sb.from('podcast_events').select('*').eq('submission_id', id).order('created_at', { ascending: false })]);
       if (r1.error) throw r1.error; full = r1.data; events = r2.data || [];
-    } else full = docs.filter((d) => d.submission_id === id);
+    } else full = [];
   } catch (e) { $('main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   if (!s) { $('main').innerHTML = '<a class="back" href="#podcast">← Podcast</a><p>Not found.</p>'; return; }
   const e = epOf(s.id) || { stage: podStage(s), social_status: 'not_started' };
