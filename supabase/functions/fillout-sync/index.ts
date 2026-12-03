@@ -31,7 +31,7 @@ function parse(qs: Q[]) {
     const gm = n.match(/guest\s*(\d)\s*:?\s*(.*)$/i);
     if (gm) {
       const idx = +gm[1] - 1, part = gm[2].toLowerCase();
-      if (/name/.test(part) && text(v)) { g = guests[idx] = { name: text(v), title: "", phone: "", bio: null, headshot: null }; }
+      if (/name/.test(part) && text(v) && !/^(n\/?a|none|nil|no|-+|\.+)$/i.test(text(v))) { g = guests[idx] = { name: text(v), title: "", phone: "", bio: null, headshot: null }; }
       else if (guests[idx]) { g = guests[idx]; if (/bio/.test(part)) g.bio = v ?? null; if (/headshot|photo/.test(part)) g.headshot = v ?? null; }
       continue;
     }
