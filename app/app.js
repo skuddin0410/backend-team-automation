@@ -20,8 +20,17 @@ function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = '
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('pcrm_' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('pcrm_' + k, JSON.stringify(v)); } catch {} } };
 
 let sb = null, forms = [], subs = [], runs = [], docs = [], live = false, busy = false;
-const DOCK = { sk_main: 'SK Sir main document', host: 'Host questions', guest: 'Guest questions' };
-const dui = { q: '', show: 'all', brand: '' };
+const DOCK = { sk_main: 'Raw document', host: 'Host questions', guest: 'Guest questions' };
+const dui = { q: '', show: 'active', brand: store.get('podBrand', 'CanadianSME'), owner: '', tab: 'podcast', kind: '' };
+let eps = [], working = '';
+// The podcast journey, in order (team = who acts at that step)
+const STAGES = [
+  ['new', 'Form received', 'Docs team'], ['docs_ready', 'Docs ready', 'Docs team'], ['with_sales', 'With sales', 'Sales'], ['client_approved', 'Client approved', 'Sales'],
+  ['scheduled', 'Podcast confirmed', 'Studio'], ['recorded', 'Recorded', 'Studio'], ['editing', 'Editing', 'Editors'], ['in_review', 'In review', 'Admin'], ['published', 'Published', 'Done']];
+const STAGE = Object.fromEntries(STAGES.map(([k, n, t], i) => [k, { n, t, i }]));
+const SALES = ['Rubeena', 'Sagarika', 'Sadiya'];
+const EDITORS = ['Editor 1', 'Editor 2', 'Editor 3'];
+const MODEL_MODES = { zoom: 'Zoom', studio: 'In studio', in_person: 'In person / event' };
 const ui = { brand: store.get('brand', 'CanadianSME'), type: 'podcast', form: '', status: '', q: '', page: 0, navOpen: store.get('navOpen', true) };
 // Find leads: saved filters
 const lf = Object.assign({ q: '', brands: [], types: [], industries: [], sizes: [], provinces: [], from: '', to: '', status: '', email: true, dedupe: true }, store.get('leads', {}));
@@ -54,7 +63,9 @@ async function loadAll() {
   }
   subs = all;
   const s = await sb.from('sync_runs').select('*').order('id', { ascending: false }).limit(10); runs = s.data || [];
-  const d = await sb.from('podcast_docs').select('id,submission_id,guest_name,company,brand,kind,url,source,updated_at'); docs = d.data || [];
+  docs = [];
+  for (let from = 0; ; from += 1000) { const d = await sb.from('podcast_docs').select('id,submission_id,kind,source,url').not('submission_id', 'is', null).range(from, from + 999); if (d.error) break; docs.push(...d.data); if (d.data.length < 1000) break; }
+  const e = await sb.from('podcast_episodes').select('*'); eps = e.data || [];
 }
 async function getOne(id) {
   if (!LIVE) return subs.find((s) => s.id === id);
@@ -124,14 +135,15 @@ function demo() {
 }
 
 // ---------- views ----------
-function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; if (h.startsWith('d-')) return ['doc', h.slice(2)]; return [['settings', 'leads', 'docs'].includes(h) ? h : 'list', null]; }
+function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; if (h.startsWith('p-') || h.startsWith('d-')) return ['pod', h.slice(2)]; if (h === 'docs') return ['podcast', null]; return [['settings', 'leads', 'podcast'].includes(h) ? h : 'list', null]; }
 
 function render() {
   const [v, id] = route();
   const nNew = (b) => subs.filter((s) => s.status === 'new' && (!b || s.brand === b)).length;
   const shown = BRANDS.filter((b) => forms.some((f) => f.brand === b && f.active) || subs.some((s) => s.brand === b));
   const onList = v === 'list';
-  $('nav3').innerHTML = `<a href="#docs" ${v === 'docs' || v === 'doc' ? 'aria-current="page"' : ''}>Podcast documents<span class="n2">${new Set(docs.map((d) => d.submission_id)).size}</span></a>`;
+  const todo = subs.filter((s) => s.category === 'podcast' && s.brand === dui.brand && podStage(s) === 'new').length;
+  $('nav3').innerHTML = `<a href="#podcast" ${v === 'podcast' || v === 'pod' ? 'aria-current="page"' : ''}>Podcast${todo ? `<span class="n">${todo}</span>` : ''}</a>`;
   $('navhead').setAttribute('aria-expanded', ui.navOpen);
   $('nav').hidden = !ui.navOpen;
   $('nav').innerHTML = shown.map((b) => { const n = nNew(b); return `<a href="#" data-nav="${esc(b)}" ${onList && ui.brand === b ? 'aria-current="page"' : ''}>${esc(b)}${n ? `<span class="n">${n}</span>` : ''}</a>`; }).join('')
@@ -141,8 +153,8 @@ function render() {
   const th = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   document.querySelectorAll('[data-theme-set]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.themeSet === th));
   if (v === 'leads') return leads();
-  if (v === 'docs') return docList();
-  if (v === 'doc') return docPage(id);
+  if (v === 'podcast') return podList();
+  if (v === 'pod') return podPage(id);
   if (v === 'settings') return settings();
   if (v === 'record') return record(id);
   list();
@@ -250,56 +262,179 @@ function csv(rows) {
 }
 const saveLf = () => store.set('leads', lf);
 
-// ---------- Podcast documents ----------
+// ---------- Podcast: the journey from form to published ----------
 const docsFor = (sid) => docs.filter((d) => d.submission_id === sid);
-function docList() {
+const epOf = (sid) => eps.find((e) => e.submission_id === sid);
+// Stage: the journey record if there is one; leads already done in Rubeena's sheet count as "Earlier"; else Form received
+function podStage(s) { const e = epOf(s.id); if (e) return e.stage; return docsFor(s.id).some((d) => d.source === 'sheet') ? 'earlier' : 'new'; }
+const stageName = (k) => k === 'earlier' ? 'Earlier (in sheet)' : k === 'declined' ? 'Client declined' : STAGE[k]?.n || k;
+const guestOf = (s) => (s.guests || []).map((g) => g.name).join(', ') || s.founder_name || s.business_name || '';
+const when2 = (t) => t ? new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+
+function podList() {
+  const tabs = `<div class="tabs">${[['podcast', 'Podcast'], ['email', 'Email interview'], ['article', 'Articles']].map(([k, n]) => `<button data-ptab="${k}" aria-pressed="${dui.tab === k}">${n}</button>`).join('')}</div>`;
+  if (dui.tab !== 'podcast') {
+    $('main').innerHTML = `<div class="top"><h1>Podcast</h1></div><div class="tabrow">${tabs}</div><div class="empty">${dui.tab === 'email' ? 'Email interview' : 'Article'} journeys come next — same steps, set up after the podcast flow is final.</div>`;
+    return;
+  }
   const q = dui.q.toLowerCase();
-  const pods = subs.filter((s) => s.category === 'podcast' && (!dui.brand || s.brand === dui.brand));
-  const rows = pods.filter((s) => { const n = docsFor(s.id).length; return (dui.show === 'all' || (dui.show === 'ready' ? n >= 3 : n < 3)) &&
-    (!q || [s.business_name, s.email, ...(s.guests || []).map((g) => g.name)].join(' ').toLowerCase().includes(q)); }).slice(0, 200);
-  const ready = pods.filter((s) => docsFor(s.id).length >= 3).length;
+  const pods = subs.filter((s) => s.category === 'podcast' && (!dui.brand || s.brand === dui.brand)).map((s) => ({ s, st: podStage(s), e: epOf(s.id) }));
+  const inShow = (x) => dui.show === 'active' ? !['earlier', 'published', 'declined'].includes(x.st) : dui.show === 'all' ? true : x.st === dui.show;
+  const rows = pods.filter((x) => inShow(x) && (!dui.owner || (dui.owner === '-' ? !x.e?.sales_owner : x.e?.sales_owner === dui.owner)) &&
+    (!q || [x.s.business_name, x.s.email, guestOf(x.s)].join(' ').toLowerCase().includes(q))).slice(0, 300);
+  const n = (k) => pods.filter((x) => x.st === k).length;
+  const chip = (k, label, c) => `<button data-pshow="${k}" aria-pressed="${dui.show === k}">${label}${c ? `<span class="c">${c}</span>` : ''}</button>`;
   const keep = document.activeElement?.id === 'dq';
-  const tick = (s, k) => docsFor(s.id).some((d) => d.kind === k) ? '<span class="ok">✓</span>' : '<span class="mute">—</span>';
-  $('main').innerHTML = `<div class="top"><h1>Podcast documents</h1><span class="stats">${ready} with all 3 docs · ${pods.length.toLocaleString()} podcast leads</span></div>
-  <div class="tabrow"><div class="tabs">${[['all', 'All podcast leads'], ['needed', 'Docs needed'], ['ready', 'Docs ready']].map(([k, n]) => `<button data-dshow="${k}" aria-pressed="${dui.show === k}">${n}</button>`).join('')}</div></div>
+  const ticks = (s) => ['sk_main', 'host', 'guest'].map((k) => docsFor(s.id).some((d) => d.kind === k) ? '<span class="ok">●</span>' : '<span class="no">○</span>').join('');
+  $('main').innerHTML = `<div class="top"><h1>Podcast</h1><span class="stats">${n('new')} waiting for documents · ${pods.filter((x) => !['earlier', 'new', 'published', 'declined'].includes(x.st)).length} in progress · ${n('published')} published</span></div>
+  <div class="tabrow">${tabs}</div>
+  <div class="chips stagechips">${chip('active', 'Active', pods.filter((x) => !['earlier', 'published', 'declined'].includes(x.st)).length)}${STAGES.map(([k, nm]) => chip(k, nm, n(k))).join('')}${chip('declined', 'Declined', n('declined'))}${chip('earlier', 'Earlier (in sheet)', n('earlier'))}</div>
   <div class="bar"><input id="dq" placeholder="Search guest, company, email" value="${esc(dui.q)}" aria-label="Search">
-    <select id="dbrand" aria-label="Brand"><option value="">All brands</option>${BRANDS.filter((b) => subs.some((s) => s.brand === b && s.category === 'podcast')).map((b) => `<option ${dui.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>
-  ${rows.length ? `<div class="tbl"><table><thead><tr><th>Submitted</th><th>Guest</th><th>Company</th><th>Brand</th><th>Host doc</th><th>Guest doc</th><th>SK Sir doc</th></tr></thead><tbody>
-  ${rows.map((s) => `<tr data-doc="${esc(s.id)}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc((s.guests || []).map((g) => g.name).join(', ') || s.founder_name || '')}</b></td><td>${esc(s.business_name)}</td><td>${esc(s.brand)}</td><td>${tick(s, 'host')}</td><td>${tick(s, 'guest')}</td><td>${tick(s, 'sk_main')}</td></tr>`).join('')}
-  </tbody></table></div>` : '<div class="empty">No podcast leads match.</div>'}`;
+    <select id="dbrand" aria-label="Brand"><option value="">All brands</option>${BRANDS.filter((b) => subs.some((s) => s.brand === b && s.category === 'podcast')).map((b) => `<option ${dui.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>
+    <select id="downer" aria-label="Follow-up by"><option value="">Everyone following up</option>${SALES.map((p) => `<option ${dui.owner === p ? 'selected' : ''}>${p}</option>`).join('')}<option value="-" ${dui.owner === '-' ? 'selected' : ''}>Not assigned</option></select></div>
+  ${rows.length ? `<div class="tbl"><table><thead><tr><th>Form</th><th>Guest</th><th>Company</th><th>Step</th><th>Follow-up by</th><th>Recording</th><th title="Raw · Host · Guest">Docs</th></tr></thead><tbody>
+  ${rows.map(({ s, st, e }) => `<tr data-pod="${esc(s.id)}" class="${st === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(guestOf(s))}</b></td><td>${esc(s.business_name)}</td><td><span class="spill s-${st}">${esc(stageName(st))}</span></td><td>${esc(e?.sales_owner || '')}</td><td class="d">${e?.recording_at ? `${esc(MODEL_MODES[e.mode] || '')}<small>${esc(when2(e.recording_at))}</small>` : ''}</td><td class="ticks">${ticks(s)}</td></tr>`).join('')}
+  </tbody></table></div>` : '<div class="empty">No podcast leads at this step.</div>'}`;
   if (keep) { const i = $('dq'); i.focus({ preventScroll: true }); i.setSelectionRange(i.value.length, i.value.length); }
 }
-async function docPage(id) {
-  $('main').innerHTML = '<p class="mute">Loading…</p>';
-  let s, full = [];
+
+async function logStep(s, patch, note) {
+  const row = { submission_id: s.id, ...patch, updated_at: new Date().toISOString() };
+  if (LIVE) {
+    const r = await sb.from('podcast_episodes').upsert(row); if (r.error) throw r.error;
+    const ev = await sb.from('podcast_events').insert({ submission_id: s.id, stage: patch.stage || null, note }); if (ev.error) throw ev.error;
+  }
+  const i = eps.findIndex((e) => e.submission_id === s.id); i >= 0 ? Object.assign(eps[i], row) : eps.push({ stage: 'new', social_status: 'not_started', ...row });
+  toast(note);
+}
+
+async function podPage(id) {
+  if (!$('main').dataset.podid || $('main').dataset.podid !== id) $('main').innerHTML = '<p class="mute">Loading…</p>';
+  let s, full = [], events = [];
   try {
     s = await getOne(id);
-    if (LIVE) { const r = await sb.from('podcast_docs').select('*').eq('submission_id', id); if (r.error) throw r.error; full = r.data; } else full = docs.filter((d) => d.submission_id === id);
+    if (LIVE) {
+      const [r1, r2] = await Promise.all([sb.from('podcast_docs').select('*').eq('submission_id', id).order('updated_at', { ascending: false }), sb.from('podcast_events').select('*').eq('submission_id', id).order('created_at', { ascending: false })]);
+      if (r1.error) throw r1.error; full = r1.data; events = r2.data || [];
+    } else full = docs.filter((d) => d.submission_id === id);
   } catch (e) { $('main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  if (!s) { $('main').innerHTML = '<a class="back" href="#docs">← Podcast documents</a><p>Not found.</p>'; return; }
-  const pick = (q) => (s.answers || []).find((a) => q.test(a.q))?.value;
-  const cur = dui.kind && full.some((d) => d.kind === dui.kind) ? dui.kind : (['sk_main', 'host', 'guest'].find((k) => full.some((d) => d.kind === k)) || 'sk_main');
-  const doc = full.find((d) => d.kind === cur);
-  const gs = (s.guests || []).map((g) => `${esc(g.name)}${g.title ? ` <span class="mute">· ${esc(g.title)}</span>` : ''}`).join('<br>') || esc(s.founder_name || '');
-  $('main').innerHTML = `<a class="back" href="#docs">← Podcast documents</a>
-  <div class="top"><div><h1>${esc((s.guests || [])[0]?.name || s.business_name)}</h1><p class="mute" style="margin:4px 0 0">${esc(s.business_name)} · ${esc(s.brand)} podcast · form ${esc(day(s.submitted_at))}</p></div></div>
+  if (!s) { $('main').innerHTML = '<a class="back" href="#podcast">← Podcast</a><p>Not found.</p>'; return; }
+  const e = epOf(s.id) || { stage: podStage(s), social_status: 'not_started' };
+  const st = e.stage === 'earlier' ? 'earlier' : e.stage;
+  // newest doc of each kind (Claude / edited beats the sheet copy)
+  const pickDoc = (k) => full.filter((d) => d.kind === k).sort((a, b) => (a.source === 'sheet') - (b.source === 'sheet') || new Date(b.updated_at) - new Date(a.updated_at))[0];
+  const cur = dui.kind && pickDoc(dui.kind) ? dui.kind : 'sk_main';
+  const doc = pickDoc(cur), hasDocs = ['sk_main', 'host', 'guest'].every((k) => pickDoc(k));
+  const form = (re) => (s.answers || []).find((a) => re.test(a.q))?.value;
+  const step = STAGE[st]?.i ?? -1;
+  const stepper = `<ol class="journey">${STAGES.map(([k, n], i) => `<li class="${i < step || st === 'published' ? 'done' : i === step ? 'now' : ''}"><span>${n}</span></li>`).join('')}</ol>`;
+  const opts = (list, cur2) => list.map((x) => `<option ${x === cur2 ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  const dtLocal = (t) => t ? new Date(new Date(t).getTime() - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : '';
+  const salesSees = { new: 'Not with sales yet', docs_ready: 'Not with sales yet', with_sales: 'Guest document to send to the client', client_approved: 'Client approved — waiting for a date', scheduled: `Podcast confirmed · ${MODEL_MODES[e.mode] || ''} · ${when2(e.recording_at)}`, recorded: 'Recorded — editing yet to start', editing: 'Recorded — editing in progress', in_review: 'Edited — in final review', published: 'Published', declined: 'Client declined', earlier: 'Handled earlier in the sheet' }[st] || '';
+  const working2 = working === s.id;
+  let next = '';
+  if (st === 'new' || st === 'earlier') next = `<p>${st === 'earlier' ? 'This lead was handled earlier in Rubeena’s sheet. Start a fresh journey with new AI documents if needed.' : 'Claude writes the Raw document, Host questions and Guest questions from this guest’s form, in the same format as your recent episodes.'}</p>
+    <button class="pri ai" id="gen" ${working2 ? 'disabled' : ''}>${working2 ? '<span class="spin">✦</span> Claude is writing… about a minute' : '✦ Create documents with AI'}</button>`;
+  else if (st === 'docs_ready') next = `<p>Documents are ready. Check them below, then send the guest to the person who follows up.</p>
+    <div class="row2"><select id="owner" aria-label="Follow-up by">${opts(SALES, e.sales_owner || SALES[0])}</select><button class="pri" data-step="send">Send to sales</button></div>
+    <button class="link" id="gen" ${working2 ? 'disabled' : ''}>${working2 ? 'Claude is rewriting…' : '↻ Write the documents again'}</button>`;
+  else if (st === 'with_sales') next = `<p><b>${esc(e.sales_owner || '')}</b> is following up with the client and sharing the guest document.</p>
+    <div class="row2"><button class="pri" data-step="approved">Client approved — ready for podcast</button><button data-step="declined">Client declined</button></div>
+    <div class="row2"><select id="owner" aria-label="Follow-up by">${opts(SALES, e.sales_owner)}</select><button data-step="reassign">Change person</button></div>`;
+  else if (st === 'client_approved' || st === 'scheduled') next = `<p>${st === 'scheduled' ? 'Podcast confirmed. Change the details if needed, or add the recording once it is done.' : 'Client approved. Confirm how and when the podcast is recorded.'}</p>
+    <div class="seg">${Object.entries(MODEL_MODES).map(([k, n]) => `<label><input type="radio" name="mode" value="${k}" ${(e.mode || 'zoom') === k ? 'checked' : ''}> ${n}</label>`).join('')}</div>
+    <label>Date and time<input type="datetime-local" id="recAt" value="${esc(dtLocal(e.recording_at))}"></label>
+    <label id="zoomRow">Zoom link<input id="zoomLink" placeholder="https://zoom.us/j/…" value="${esc(e.zoom_link || '')}"></label>
+    <button class="${st === 'scheduled' ? '' : 'pri'}" data-step="schedule">${st === 'scheduled' ? 'Save changes' : 'Confirm podcast'}</button>
+    ${st === 'scheduled' ? `<hr><label>Recording file (admins only)<input id="recUrl" placeholder="Drive or Zoom cloud link" value="${esc(e.recording_url || '')}"></label><button class="pri" data-step="recorded">Mark recorded</button>` : ''}`;
+  else if (st === 'recorded') next = `<p>Recorded. ${e.recording_url ? `<a href="${esc(safe(e.recording_url))}" target="_blank" rel="noopener">Open recording</a> <span class="mute">(admins only)</span>` : ''}</p>
+    <div class="row2"><select id="editor" aria-label="Editor">${opts(EDITORS, e.editor)}</select><button class="pri" data-step="editing">Start editing</button></div>`;
+  else if (st === 'editing') next = `<p><b>${esc(e.editor || 'Editor')}</b> is editing.${e.review_notes ? ` Changes asked: <i>${esc(e.review_notes)}</i>` : ''}</p>
+    <label>Edited episode link<input id="editUrl" placeholder="Drive / Frame.io link" value="${esc(e.edited_url || '')}"></label><button class="pri" data-step="review">Send for review</button>`;
+  else if (st === 'in_review') next = `<p>Check the edit${e.edited_url ? ` — <a href="${esc(safe(e.edited_url))}" target="_blank" rel="noopener">watch it</a>` : ''}.</p>
+    <label>Changes needed<textarea id="revNotes" rows="2" placeholder="Only if something must change"></textarea></label><button data-step="changes">Send back to editor</button>
+    <hr><label>Published link<input id="pubUrl" placeholder="YouTube / Spotify link" value="${esc(e.published_url || '')}"></label><button class="pri" data-step="publish">Approve and mark published</button>`;
+  else if (st === 'published') next = `<p>Published${e.published_url ? ` — <a href="${esc(safe(e.published_url))}" target="_blank" rel="noopener">open episode</a>` : ''}. 🎉</p>`;
+  else if (st === 'declined') next = `<p>The client declined.</p><button data-step="reopen">Reopen with sales</button>`;
+
+  $('main').dataset.podid = s.id;
+  $('main').innerHTML = `<a class="back" href="#podcast">← Podcast</a>
+  <div class="top"><div><h1>${esc(guestOf(s))}</h1><p class="mute" style="margin:4px 0 0">${esc(s.business_name)} · ${esc(s.brand)} podcast · form ${esc(day(s.submitted_at))}</p></div><span class="spill s-${st}">${esc(stageName(st))}</span></div>
+  ${stepper}
   <div class="rec"><div>
-    <div class="tabrow"><div class="tabs">${Object.entries(DOCK).map(([k, n]) => `<button data-dkind="${k}" aria-pressed="${cur === k}">${n}${full.some((d) => d.kind === k) ? '' : ' <span class="mute">(none)</span>'}</button>`).join('')}</div>
-      ${doc?.url ? `<span class="topr"><button id="copydoc">Copy text</button><a class="btnlink" href="${esc(safe(doc.url))}" target="_blank" rel="noopener">Open in Google Docs</a></span>` : ''}</div>
-    ${doc ? `<article class="card doc">${fmtDoc(doc.body || '')}</article>` : `<div class="empty">No ${esc(DOCK[cur].toLowerCase())} yet. Next step: Claude writes it from the form, in this same format.</div>`}
+    <div class="card nextstep"><h3>Next step</h3>${next}</div>
+    <div class="tabrow"><div class="tabs">${Object.entries(DOCK).map(([k, n]) => `<button data-dkind="${k}" aria-pressed="${cur === k}">${n}${pickDoc(k) ? '' : ' <span class="mute">(none)</span>'}</button>`).join('')}</div>
+      ${doc ? `<span class="topr"><span class="stats">${doc.source === 'sheet' ? 'From Rubeena’s sheet' : doc.source === 'claude' ? 'Written by Claude' : 'Edited'}</span><button id="editdoc">Edit</button><button id="copydoc">Copy</button>${doc.url ? `<a class="btnlink" href="${esc(safe(doc.url))}" target="_blank" rel="noopener">Google Doc</a>` : ''}</span>` : ''}</div>
+    ${doc ? `<article class="card doc" id="docview">${fmtDoc(doc.body || '')}</article>` : `<div class="empty">No ${esc(DOCK[cur].toLowerCase())} yet — use “Create documents with AI”.</div>`}
   </div>
-  <div class="side-box"><div class="card"><h3>Lead</h3><dl><dt>Guests</dt><dd>${gs}</dd><dt>Company</dt><dd>${esc(s.business_name || '—')}</dd><dt>Email</dt><dd>${esc(s.email || '—')}</dd><dt>Phone</dt><dd>${esc(s.phone || '—')}</dd>
-    <dt>Website</dt><dd>${safe(s.website) ? `<a href="${esc(s.website)}" target="_blank" rel="noopener">${esc(s.website)}</a>` : esc(s.website || '—')}</dd><dt>Province</dt><dd>${esc(s.province || '—')}</dd></dl>
-    <p style="margin:12px 0 0"><a href="#s-${esc(s.id)}">Open the full form →</a></p></div>
-    ${pick(/3 main topics/i) ? `<div class="card"><h3>Topics they asked for</h3><p class="pre">${esc(pick(/3 main topics/i))}</p></div>` : ''}
-    ${pick(/prefer to avoid/i) ? `<div class="card"><h3>Avoid</h3><p class="pre">${esc(pick(/prefer to avoid/i))}</p></div>` : ''}</div></div>`;
+  <div class="side-box">
+    <div class="card"><h3>Lead</h3><dl><dt>Guests</dt><dd>${(s.guests || []).map((g) => `${esc(g.name)}${g.title ? `<small class="mute"> · ${esc(g.title)}</small>` : ''}`).join('<br>') || esc(s.founder_name || '—')}</dd><dt>Company</dt><dd>${esc(s.business_name || '—')}</dd><dt>Email</dt><dd>${esc(s.email || '—')}</dd><dt>Phone</dt><dd>${esc(s.phone || '—')}</dd><dt>Website</dt><dd>${safe(s.website) ? `<a href="${esc(s.website)}" target="_blank" rel="noopener">${esc(s.website.replace(/^https?:\/\//, ''))}</a>` : esc(s.website || '—')}</dd><dt>Follow-up</dt><dd>${esc(e.sales_owner || '—')}</dd></dl>
+      <p style="margin:10px 0 0"><a href="#s-${esc(s.id)}">Full form →</a></p></div>
+    <div class="card"><h3>What sales sees</h3><p class="pre">${esc(salesSees)}</p></div>
+    <div class="card"><h3>Social posts</h3><select id="social" aria-label="Social posts">${[['not_started', 'Not started'], ['in_progress', 'In progress'], ['ready', 'Ready'], ['posted', 'Posted']].map(([k, n]) => `<option value="${k}" ${e.social_status === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <input id="socialUrl" style="margin-top:6px" placeholder="Canva / post link" value="${esc(e.social_url || '')}"><button style="margin-top:6px" data-step="social">Save</button></div>
+    ${form(/3 main topics/i) ? `<div class="card"><h3>Topics they asked for</h3><p class="pre">${esc(form(/3 main topics/i))}</p></div>` : ''}
+    <div class="card"><h3>History</h3>${events.length ? `<ul class="timeline">${events.map((v) => `<li><span>${esc(v.note)}</span><small>${esc(when(v.created_at))}</small></li>`).join('')}</ul>` : '<p class="mute">Nothing yet.</p>'}</div>
+  </div></div>`;
   $('main').dataset.doctext = doc?.body || '';
+  $('main').dataset.docid = doc?.id || '';
+  const zr = $('zoomRow'); if (zr) { const upd = () => (zr.hidden = (document.querySelector('input[name=mode]:checked')?.value || 'zoom') !== 'zoom'); upd(); document.querySelectorAll('input[name=mode]').forEach((r) => (r.onchange = upd)); }
+}
+
+async function podAction(kind) {
+  const id = $('main').dataset.podid, s = subs.find((x) => x.id === id) || await getOne(id);
+  const v = (x) => ($(x)?.value || '').trim();
+  try {
+    if (kind === 'send') await logStep(s, { stage: 'with_sales', sales_owner: v('owner') }, `Sent to ${v('owner')} (sales)`);
+    if (kind === 'reassign') await logStep(s, { sales_owner: v('owner') }, `Follow-up moved to ${v('owner')}`);
+    if (kind === 'approved') await logStep(s, { stage: 'client_approved' }, 'Client approved — ready for podcast');
+    if (kind === 'declined') await logStep(s, { stage: 'declined' }, 'Client declined');
+    if (kind === 'reopen') await logStep(s, { stage: 'with_sales' }, 'Reopened with sales');
+    if (kind === 'schedule') {
+      const mode = document.querySelector('input[name=mode]:checked')?.value || 'zoom', at = v('recAt');
+      if (!at) { toast('Pick the date and time'); return; }
+      const was = epOf(s.id)?.stage;
+      await logStep(s, { stage: was === 'scheduled' ? 'scheduled' : 'scheduled', mode, recording_at: new Date(at).toISOString(), zoom_link: mode === 'zoom' ? v('zoomLink') : null },
+        `${was === 'scheduled' ? 'Rescheduled' : 'Podcast confirmed'}: ${MODEL_MODES[mode]} · ${when2(new Date(at).toISOString())}`);
+    }
+    if (kind === 'recorded') { if (!v('recUrl')) { toast('Add the recording link'); return; } await logStep(s, { stage: 'recorded', recording_url: v('recUrl') }, 'Recorded — file added'); }
+    if (kind === 'editing') await logStep(s, { stage: 'editing', editor: v('editor') }, `Editing started by ${v('editor')}`);
+    if (kind === 'review') { if (!v('editUrl')) { toast('Add the edited episode link'); return; } await logStep(s, { stage: 'in_review', edited_url: v('editUrl'), review_notes: null }, 'Edit uploaded — sent for review'); }
+    if (kind === 'changes') { if (!v('revNotes')) { toast('Write what needs to change'); return; } await logStep(s, { stage: 'editing', review_notes: v('revNotes') }, `Changes asked: ${v('revNotes')}`); }
+    if (kind === 'publish') await logStep(s, { stage: 'published', published_url: v('pubUrl') || null }, 'Approved and published');
+    if (kind === 'social') await logStep(s, { social_status: v('social'), social_url: v('socialUrl') || null }, `Social posts: ${$('social').selectedOptions[0].text}`);
+  } catch (er) { toast('Error: ' + er.message); }
+  podPage(id);
+}
+async function generate() {
+  const id = $('main').dataset.podid; if (working) return;
+  working = id; podPage(id);
+  try {
+    if (!LIVE) { await new Promise((r) => setTimeout(r, 1200)); toast('Demo mode — on the live site Claude writes the 3 documents'); }
+    else {
+      const { data, error } = await sb.functions.invoke('generate-docs', { body: { submission_id: id } });
+      if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+      await loadAll();
+      toast(`Documents ready (cost ≈ $${data.cost_usd})`);
+    }
+  } catch (e) { toast('Could not write the documents: ' + e.message); }
+  working = ''; if (route()[1] === id) podPage(id); else render();
+}
+function editDoc() {
+  const box = $('docview'); if (!box) return;
+  box.outerHTML = `<div class="card"><textarea id="docedit" rows="28" style="font-size:15px;line-height:1.5">${esc($('main').dataset.doctext)}</textarea><div class="row2" style="margin-top:8px"><button class="pri" id="savedoc">Save</button><button id="canceldoc">Cancel</button></div></div>`;
+}
+async function saveDoc() {
+  const id = $('main').dataset.docid, body = $('docedit').value;
+  try { if (LIVE) { const r = await sb.from('podcast_docs').update({ body, source: 'edited', updated_at: new Date().toISOString() }).eq('id', id); if (r.error) throw r.error; } toast('Saved'); }
+  catch (e) { toast('Error: ' + e.message); }
+  podPage($('main').dataset.podid);
 }
 // Plain-text Google Doc → readable page: section lines become headings, "Label:" lines get bold labels
 function fmtDoc(t) {
   return t.replace(/\r/g, '').split(/\n{2,}|\n(?=\S)/).map((p) => p.trim()).filter(Boolean).map((p) => {
     if (/^_{5,}$/.test(p)) return '<hr>';
-    if (/^(Segment \d+|Intro|Warm Welcome|Outro|Closing|Title Suggestions|YouTube Thumbnail Text|Suggested Title\s*\d*|CanadianSME Small Business Podcast.*|Rapid Fire.*|Special Message.*)/i.test(p) && p.length < 110) return `<h4>${esc(p)}</h4>`;
+    if (/^(Segment \d+|Intro|Warm Welcome|Outro|Closing|Title Suggestions|YouTube Thumbnail Text|Suggested Title\s*\d*|CanadianSME Small Business Podcast.*|.{0,40}Podcast Script Flow|Rapid Fire.*|Special Message.*)/i.test(p) && p.length < 110) return `<h4>${esc(p)}</h4>`;
     const m = p.match(/^([A-Z][^:\n]{2,60}):\s*(.*)$/s);
     if (m) return `<p><b>${esc(m[1])}:</b> ${esc(m[2])}</p>`;
     if (/^[*•-]\s/.test(p)) return `<p class="li">${esc(p.replace(/^[*•-]\s+/, ''))}</p>`;
@@ -368,9 +503,15 @@ document.addEventListener('click', (e) => {
   if (e.target.id === 'dlsel') return csv(leadRows().filter((s) => sel.has(s.id)));
   const nav = e.target.closest('[data-nav]');
   if (nav) { e.preventDefault(); ui.brand = nav.dataset.nav; ui.type = 'podcast'; ui.form = ''; ui.page = 0; store.set('brand', ui.brand); if (location.hash && location.hash !== '#') location.hash = ''; else render(); scrollTo(0, 0); return; }
-  const dr = e.target.closest('tr[data-doc]'); if (dr) { location.hash = 'd-' + dr.dataset.doc; return; }
-  const ds = e.target.closest('[data-dshow]'); if (ds) { dui.show = ds.dataset.dshow; return docList(); }
-  const dk = e.target.closest('[data-dkind]'); if (dk) { dui.kind = dk.dataset.dkind; return docPage(route()[1]); }
+  const pr = e.target.closest('tr[data-pod]'); if (pr) { dui.kind = ''; location.hash = 'p-' + pr.dataset.pod; return; }
+  const ps = e.target.closest('[data-pshow]'); if (ps) { dui.show = ps.dataset.pshow; return podList(); }
+  const pt = e.target.closest('[data-ptab]'); if (pt) { dui.tab = pt.dataset.ptab; return podList(); }
+  const dk = e.target.closest('[data-dkind]'); if (dk) { dui.kind = dk.dataset.dkind; return podPage(route()[1]); }
+  const sp = e.target.closest('[data-step]'); if (sp) { sp.disabled = true; return podAction(sp.dataset.step); }
+  if (e.target.closest('#gen')) return generate();
+  if (e.target.id === 'editdoc') return editDoc();
+  if (e.target.id === 'savedoc') return saveDoc();
+  if (e.target.id === 'canceldoc') return podPage(route()[1]);
   if (e.target.id === 'copydoc') { navigator.clipboard?.writeText($('main').dataset.doctext || '').then(() => toast('Copied'), () => toast('Copy failed')); return; }
   const t = e.target.closest('button,tr[data-id]'); if (!t) return;
   if (t.matches('tr[data-id]')) { location.hash = 's-' + t.dataset.id; return; }
@@ -383,10 +524,11 @@ document.addEventListener('click', (e) => {
   if (t.id === 'saveNotes') { save(id, { notes: $('notes').value }).then(() => toast('Notes saved')).catch((er) => toast('Error: ' + er.message)); return; }
   if (t.id === 'logout') sb.auth.signOut().then(() => location.reload());
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'dq') { dui.q = e.target.value; return docList(); } if (e.target.id === 'lq') { lf.q = e.target.value; saveLf(); return leads(); } if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
+document.addEventListener('input', (e) => { if (e.target.id === 'dq') { dui.q = e.target.value; return podList(); } if (e.target.id === 'lq') { lf.q = e.target.value; saveLf(); return leads(); } if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.id === 'dbrand') { dui.brand = el.value; return docList(); }
+  if (el.id === 'dbrand') { dui.brand = el.value; store.set('podBrand', el.value); return podList(); }
+  if (el.id === 'downer') { dui.owner = el.value; return podList(); }
   if (el.dataset.sel) { el.checked ? sel.add(el.dataset.sel) : sel.delete(el.dataset.sel); return leads(); }
   if (el.id === 'selall') { leadRows().slice(0, 500).forEach((s) => (el.checked ? sel.add(s.id) : sel.delete(s.id))); return leads(); }
   if (el.id === 'lfrom' || el.id === 'lto') { lf[el.id === 'lfrom' ? 'from' : 'to'] = el.value; saveLf(); return leads(); }
