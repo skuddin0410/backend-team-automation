@@ -217,3 +217,5 @@ article.doc hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 td.acts{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
 body.teammode #side{gap:18px}
 @media (max-width:760px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}}
+.kpis.k2{grid-template-columns:repeat(2,minmax(0,1fr));max-width:620px}
+.autocard h3{margin:16px 0 4px}.autocard .chk{font-size:15px;color:var(--ink)}

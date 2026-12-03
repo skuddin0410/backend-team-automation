@@ -24,15 +24,24 @@ window.TeamDash = (() => {
     ['editing', 'Editing', (r) => r.stage === 'editing'],
     ['review', 'In review', (r) => r.stage === 'in_review'],
     ['done', 'Published', (r) => r.stage === 'published']];
+  const STUDIO_GROUPS = [
+    ['todo', 'Upcoming', (r) => r.stage === 'scheduled'],
+    ['done', 'Recorded', (r) => r.stage !== 'scheduled']];
   // what each step means for the salesperson (no recording links, no editor names)
   const SALES_LABEL = { with_sales: 'Send the guest document to the client', client_approved: 'Client approved — confirm the date', scheduled: 'Podcast confirmed', recorded: 'Recorded — editing yet to start', editing: 'Recorded — editing in progress', in_review: 'Edited — in final review', published: 'Published', declined: 'Client declined' };
   const EDIT_LABEL = { recorded: 'Ready to edit', editing: 'Editing', in_review: 'With admin for review', published: 'Published' };
+  const STUDIO_LABEL = { scheduled: 'Recording booked', recorded: 'Recorded — link added', editing: 'Recorded — in editing', in_review: 'Recorded — in editing', published: 'Published' };
+  const FN = { sales: ['sales_leads', 'sales_update'], editor: ['editor_jobs', 'editor_update'], studio: ['studio_jobs', 'studio_update'] };
+  const TITLE = { sales: 'My podcast leads', editor: 'My editing', studio: 'Studio recordings' };
+  const ROLE = { sales: 'Sales', editor: 'Editor', studio: 'Studio' };
+  const labels = () => ({ sales: SALES_LABEL, editor: EDIT_LABEL, studio: STUDIO_LABEL })[st.role];
 
   let st = null; // { el, sb, role, name, as, rows, tab, open, timer, seen }
 
-  async function load(quiet) {
-    const fn = st.role === 'sales' ? 'sales_leads' : 'editor_jobs';
-    const { data, error } = await st.sb.rpc(fn, st.as ? { p_as: st.as } : {});
+  // s = the dashboard this call belongs to; if another dashboard was opened meanwhile, the answer is dropped
+  async function load(quiet, s = st) {
+    const { data, error } = await s.sb.rpc(FN[s.role][0], s.as ? { p_as: s.as } : {});
+    if (s !== st) return false;
     if (error) { if (!quiet) st.el.innerHTML = `<p class="err">Could not load: ${esc(error.message)}</p>`; return false; }
     const fresh = (data || []).filter((r) => st.seen && !st.seen.has(r.id));
     if (fresh.length && quiet) toast(fresh.length === 1 ? `New for you: ${guestOf(fresh[0])}` : `${fresh.length} new items for you`);
@@ -40,27 +49,28 @@ window.TeamDash = (() => {
     st.rows = data || [];
     return true;
   }
-  const groups = () => st.role === 'sales' ? SALES_GROUPS : EDIT_GROUPS;
+  const groups = () => ({ sales: SALES_GROUPS, editor: EDIT_GROUPS, studio: STUDIO_GROUPS })[st.role];
   const todoCount = () => st.rows.filter(groups()[0][2]).length + (st.role === 'editor' ? st.rows.filter((r) => r.stage === 'editing' && r.review_notes).length : 0);
 
   function banner() {
-    return st.as ? `<div class="note previewbar">Previewing <b>${esc(st.name)}</b>’s ${st.role === 'sales' ? 'sales' : 'editor'} dashboard — this is exactly what they see. Anything you click here is saved as ${esc(st.name)}. <a href="#settings">Back to Settings</a></div>` : '';
+    return st.as ? `<div class="note previewbar">Previewing <b>${esc(st.name)}</b>’s ${ROLE[st.role].toLowerCase()} dashboard — this is exactly what they see. Anything you click here is saved as ${esc(st.name)}. <a href="#settings">Back to Settings</a></div>` : '';
   }
 
   function list() {
     const g = groups(), cur = g.find((x) => x[0] === st.tab) || g[0];
     const rows = st.rows.filter(cur[2]);
-    const label = st.role === 'sales' ? SALES_LABEL : EDIT_LABEL;
-    const hello = st.role === 'sales' ? 'My podcast leads' : 'My editing';
-    st.el.innerHTML = `${banner()}<div class="top"><div><h1>${hello}</h1><p class="sub">${esc(st.name)} · ${st.role === 'sales' ? 'Sales' : 'Editor'}</p></div>
+    const label = labels();
+    st.el.innerHTML = `${banner()}<div class="top"><div><h1>${TITLE[st.role]}</h1><p class="sub">${esc(st.name)} · ${ROLE[st.role]}</p></div>
       <button class="refresh" id="tRefresh">↻ Refresh</button></div>
-    <div class="kpis">${g.map(([k, n, f]) => `<button class="kpi" data-ttab="${k}" aria-pressed="${cur[0] === k}"><b>${st.rows.filter(f).length}</b><span>${n}</span></button>`).join('')}</div>
+    <div class="kpis k${g.length}">${g.map(([k, n, f]) => `<button class="kpi" data-ttab="${k}" aria-pressed="${cur[0] === k}"><b>${st.rows.filter(f).length}</b><span>${n}</span></button>`).join('')}</div>
     ${rows.length ? `<div class="cards">${rows.map((r) => `<button class="lead" data-topen="${esc(r.id)}">
         <span class="lhead"><b>${esc(guestOf(r))}</b>${demo(r)}</span>
         <span class="mute">${esc(r.business_name || '')} · ${esc(r.brand)} podcast</span>
         <span class="spill s-${esc(r.stage)}">${esc(label[r.stage] || r.stage)}</span>
         ${r.recording_at ? `<span class="small">${esc(MODES[r.mode] || '')} · ${esc(et(r.recording_at))}</span>` : ''}
         ${st.role === 'editor' && r.stage === 'editing' && r.review_notes ? '<span class="small warnline">Changes asked by admin</span>' : ''}
+        ${st.role === 'studio' && r.stage === 'scheduled' && new Date(r.recording_at) < Date.now() ? '<span class="small warnline">Recording time passed — add the link</span>' : ''}
+        ${st.role === 'sales' && r.stage === 'with_sales' && !(r.docs || []).some((d) => d.kind === 'guest' && d.url) ? '<span class="small mute">Google Doc being created in info@…</span>' : ''}
       </button>`).join('')}</div>`
       : `<div class="empty">${cur[0] === 'todo' ? 'Nothing waiting for you right now.' : 'Nothing here yet.'}</div>`}`;
   }
@@ -73,7 +83,7 @@ window.TeamDash = (() => {
     if (st.role === 'sales') {
       const gdoc = (r.docs || []).find((d) => d.kind === 'guest');
       const dtLocal = (t) => t ? new Date(new Date(t).getTime() - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : '';
-      if (r.stage === 'with_sales') next = `<p>Send the guest document below to the client in your email thread, then record their answer here.</p>
+      if (r.stage === 'with_sales') next = `<p>Share the guest document with the client in your email thread${gdoc?.url ? ` — <a href="${esc(safe(gdoc.url))}" target="_blank" rel="noopener"><b>open the info@ Google Doc</b></a>` : ' (the info@ Google Doc link appears here within a few minutes)'}, then record their answer here.</p>
         <div class="row2"><button class="pri" data-tact="approved">Client approved</button><button data-tact="declined">Client declined</button></div>`;
       else if (['client_approved', 'scheduled'].includes(r.stage)) next = `<p>${r.stage === 'scheduled' ? `Confirmed for <b>${esc(et(r.recording_at))}</b> (${esc(MODES[r.mode] || '')}). Change it here if the client moves it.` : 'The client said yes. Confirm how and when the podcast is recorded.'}</p>
         <div class="seg">${Object.entries(MODES).map(([k, n]) => `<label><input type="radio" name="tmode" value="${k}" ${(r.mode || 'zoom') === k ? 'checked' : ''}> ${n}</label>`).join('')}</div>
@@ -81,9 +91,17 @@ window.TeamDash = (() => {
         <label id="tZoomRow">Zoom link<input id="tZoom" placeholder="https://zoom.us/j/…" value="${esc(r.zoom_link || '')}"></label>
         <div class="row2"><button class="pri" data-tact="schedule">${r.stage === 'scheduled' ? 'Save changes' : 'Confirm podcast'}</button>${r.stage === 'client_approved' ? '<button data-tact="declined">Client declined</button>' : ''}</div>`;
       else next = `<p>${esc(SALES_LABEL[r.stage] || '')}.${r.published_url ? ` <a href="${esc(safe(r.published_url))}" target="_blank" rel="noopener">Open the episode</a>` : ''} Nothing to do here — the studio and editors take it from here.</p>`;
-      main = gdoc ? `<div class="tabrow"><h3 style="margin:0">Guest document</h3><span class="topr"><button id="tCopy">Copy text</button>${gdoc.url ? `<a class="btnlink" href="${esc(safe(gdoc.url))}" target="_blank" rel="noopener">Open Google Doc</a>` : ''}</span></div>
+      main = gdoc ? `<div class="tabrow"><h3 style="margin:0">Guest document</h3><span class="topr">${gdoc.url ? `<button id="tCopyLink" data-link="${esc(safe(gdoc.url))}">Copy link</button><a class="btnlink" href="${esc(safe(gdoc.url))}" target="_blank" rel="noopener">Open Google Doc (info@)</a>` : '<span class="stats">Google Doc from info@ on its way</span><button id="tCopy">Copy text</button>'}</span></div>
         <article class="card doc" id="tDoc">${esc(gdoc.body || '').replace(/\n/g, '<br>')}</article>` : '<div class="empty">The guest document is not ready yet.</div>';
       side = `<div class="card"><h3>Client</h3><dl><dt>Guests</dt><dd>${(r.guests || []).map((g) => `${esc(g.name)}${g.title ? `<small class="mute"> · ${esc(g.title)}</small>` : ''}`).join('<br>') || '—'}</dd><dt>Company</dt><dd>${esc(r.business_name || '—')}</dd><dt>Email</dt><dd>${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : '—'}</dd><dt>Phone</dt><dd>${esc(r.phone || '—')}</dd><dt>Website</dt><dd>${safe(r.website) ? `<a href="${esc(r.website)}" target="_blank" rel="noopener">${esc(r.website.replace(/^https?:\/\//, ''))}</a>` : esc(r.website || '—')}</dd><dt>Brand</dt><dd>${esc(r.brand)}</dd></dl></div>`;
+    } else if (st.role === 'studio') {
+      const g = (r.guests || []).map((x) => `${esc(x.name)}${x.title ? `<small class="mute"> · ${esc(x.title)}</small>` : ''}`).join('<br>') || esc(r.founder_name || '—');
+      if (r.stage === 'scheduled') next = `<p>Booked for <b>${esc(et(r.recording_at))}</b> (${esc(MODES[r.mode] || '')}). After the recording, paste the link to the recorded files (Drive folder or file).</p>
+        <label>Recording link<input id="tUrl" placeholder="https://drive.google.com/…"></label><button class="pri" data-tact="recorded">Mark recorded</button>`;
+      else next = `<p>Recorded${safe(r.recording_url) ? ` — <a href="${esc(r.recording_url)}" target="_blank" rel="noopener">open the recording</a>` : ''}. ${r.stage === 'recorded' ? 'You can still correct the link:' : 'It is with the editors now.'}</p>
+        ${r.stage === 'recorded' ? `<label>Recording link<input id="tUrl" value="${esc(r.recording_url || '')}"></label><button data-tact="recorded">Update link</button>` : ''}`;
+      main = '';
+      side = `<div class="card"><h3>Guest</h3><dl><dt>Guests</dt><dd>${g}</dd><dt>Company</dt><dd>${esc(r.business_name || '—')}</dd><dt>Phone</dt><dd>${esc(r.phone || '—')}</dd><dt>Brand</dt><dd>${esc(r.brand)} podcast</dd><dt>Booked by</dt><dd>${esc(r.sales_owner || '—')}</dd><dt>When</dt><dd>${esc(et(r.recording_at))}</dd></dl></div>`;
     } else {
       if (r.stage === 'recorded') next = `<p>The recording is ready. Start when you begin work so the admin can see it is moving.</p><button class="pri" data-tact="start">Start editing</button>`;
       else if (r.stage === 'editing') next = `${r.review_notes ? `<div class="note warnbox"><b>Changes asked:</b> ${esc(r.review_notes)}</div>` : ''}<p>When the edit is ready, paste the link to the edited file (Drive) and send it for review.</p>
@@ -95,8 +113,8 @@ window.TeamDash = (() => {
         ${r.raw ? `<article class="card doc">${esc(r.raw).replace(/\n/g, '<br>')}</article>` : '<div class="empty">No raw document for this episode.</div>'}`;
       side = `<div class="card"><h3>Episode</h3><dl><dt>Guests</dt><dd>${(r.guests || []).map((g) => `${esc(g.name)}${g.title ? `<small class="mute"> · ${esc(g.title)}</small>` : ''}`).join('<br>') || '—'}</dd><dt>Company</dt><dd>${esc(r.business_name || '—')}</dd><dt>Brand</dt><dd>${esc(r.brand)} podcast</dd></dl></div>`;
     }
-    st.el.innerHTML = `${banner()}<a class="back" href="#" id="tBack">← ${st.role === 'sales' ? 'My podcast leads' : 'My editing'}</a>
-    <div class="top"><div><h1>${esc(guestOf(r))} ${demo(r)}</h1><p class="mute" style="margin:4px 0 0">${esc(r.business_name || '')} · ${esc(r.brand)} podcast</p></div><span class="spill s-${esc(r.stage)}">${esc((st.role === 'sales' ? SALES_LABEL : EDIT_LABEL)[r.stage] || r.stage)}</span></div>
+    st.el.innerHTML = `${banner()}<a class="back" href="#" id="tBack">← ${TITLE[st.role]}</a>
+    <div class="top"><div><h1>${esc(guestOf(r))} ${demo(r)}</h1><p class="mute" style="margin:4px 0 0">${esc(r.business_name || '')} · ${esc(r.brand)} podcast</p></div><span class="spill s-${esc(r.stage)}">${esc(labels()[r.stage] || r.stage)}</span></div>
     <div class="rec"><div><div class="card nextstep"><h3>Your next step</h3>${next}</div>${main}</div>
     <div class="side-box">${side}${note}${ev}</div></div>`;
     const zr = $('tZoomRow'); if (zr) { const upd = () => (zr.hidden = (document.querySelector('input[name=tmode]:checked')?.value || 'zoom') !== 'zoom'); upd(); document.querySelectorAll('input[name=tmode]').forEach((x) => (x.onchange = upd)); }
@@ -116,11 +134,12 @@ window.TeamDash = (() => {
       args.p_link = args.p_mode === 'zoom' ? v('tZoom') : null;
     }
     if (kind === 'submit') { if (!safe(v('tUrl'))) return toast('Paste the link to the edited file'); args.p_url = v('tUrl'); }
+    if (kind === 'recorded') { if (!safe(v('tUrl'))) return toast('Paste the link to the recording'); args.p_url = v('tUrl'); }
     if (st.as) args.p_as = st.as;
     btn.disabled = true;
-    const { error } = await st.sb.rpc(st.role === 'sales' ? 'sales_update' : 'editor_update', args);
+    const { error } = await st.sb.rpc(FN[st.role][1], args);
     if (error) { btn.disabled = false; return toast('Could not save: ' + error.message); }
-    toast({ approved: 'Marked: client approved', declined: 'Marked: client declined', schedule: 'Podcast confirmed', note: 'Note saved', start: 'Editing started', submit: 'Sent for review' }[kind] || 'Saved');
+    toast({ approved: 'Marked: client approved', declined: 'Marked: client declined', schedule: 'Podcast confirmed', note: 'Note saved', start: 'Editing started', submit: 'Sent for review', recorded: 'Recording link saved' }[kind] || 'Saved');
     await load(false); draw();
   }
 
@@ -130,6 +149,7 @@ window.TeamDash = (() => {
     const o = e.target.closest('[data-topen]'); if (o) { st.open = o.dataset.topen; draw(); return scrollTo(0, 0); }
     if (e.target.closest('#tBack')) { e.preventDefault(); st.open = null; return draw(); }
     if (e.target.closest('#tRefresh')) return load(false).then(draw).then(() => toast('Up to date'));
+    if (e.target.id === 'tCopyLink') { navigator.clipboard?.writeText(e.target.dataset.link).then(() => toast('Link copied — paste it into your email'), () => toast('Copy failed')); return; }
     if (e.target.id === 'tCopy') { navigator.clipboard?.writeText($('tDoc')?.innerText || '').then(() => toast('Copied — paste it into your email'), () => toast('Copy failed')); return; }
     const a = e.target.closest('[data-tact]'); if (a) return act(a.dataset.tact, a);
   }
@@ -137,18 +157,20 @@ window.TeamDash = (() => {
   return {
     async mount(el, opts) {
       if (st?.timer) clearInterval(st.timer);
-      st = { el, rows: [], tab: 'todo', open: null, seen: null, ...opts };
+      const me = { el, rows: [], tab: 'todo', open: null, seen: null, ...opts };
+      st = me;
       el.innerHTML = '<p class="mute">Loading…</p>';
-      if (!(await load(false))) return;
+      if (!(await load(false, me))) return;
       draw();
       // check for new work every minute (quietly) while this page is open
-      st.timer = setInterval(async () => {
-        if (!st.el.isConnected) return clearInterval(st.timer);
+      me.timer = setInterval(async () => {
+        if (st !== me || !me.el.isConnected) return clearInterval(me.timer);
         if (document.activeElement?.matches('input,textarea,select')) return;
-        if (await load(true)) draw();
+        if (await load(true, me)) draw();
       }, 60000);
     },
     stop() { if (st?.timer) clearInterval(st.timer); st = null; },
+    showing(name) { return st?.as === name && st.el.isConnected; },
     _click: onClick,
   };
 })();

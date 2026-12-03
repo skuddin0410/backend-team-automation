@@ -19,7 +19,7 @@ const when = (t) => t ? new Date(t).toLocaleString(undefined, { month: 'short', 
 function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (e.style.display = 'none'), 3000); }
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('pcrm_' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('pcrm_' + k, JSON.stringify(v)); } catch {} } };
 
-let sb = null, forms = [], subs = [], runs = [], docs = [], team = [], live = false, busy = false, TEAM = null;
+let sb = null, forms = [], subs = [], runs = [], docs = [], team = [], mailboxes = [], settingsKV = {}, live = false, busy = false, TEAM = null;
 const DOCK = { sk_main: 'Raw document', host: 'Host questions', guest: 'Guest questions' };
 const gb = { brand: store.get('gbrand', 'CanadianSME') }; // one brand for the whole admin panel ('' = all brands)
 const dui = { q: '', show: 'active', get brand() { return gb.brand; }, owner: '', kind: '' };
@@ -36,7 +36,8 @@ const SALES0 = ['Rubeena', 'Sagarika', 'Sadiya'];
 const EDITORS0 = ['Editor 1', 'Editor 2', 'Editor 3'];
 // people come from Settings → Team; the defaults stay until everyone has a login
 const uniq = (a) => [...new Set(a)];
-const salesList = () => uniq([...team.filter((t) => t.role === 'sales' && t.active).map((t) => t.name), ...SALES0]);
+const salesList = () => uniq([...team.filter((t) => t.role === 'sales' && t.active).map((t) => t.name), ...SALES0, ...mailboxes.map((m) => m.name)]);
+const ROLE_NAME = { sales: 'Sales', editor: 'Editor', studio: 'Studio' };
 const editorList = () => uniq([...team.filter((t) => t.role === 'editor' && t.active).map((t) => t.name), ...EDITORS0]);
 const demoTag = (s) => s?.is_demo ? '<span class="demotag">DEMO</span>' : '';
 const MODEL_MODES = { zoom: 'Zoom', studio: 'In studio', in_person: 'In person / event' };
@@ -76,6 +77,8 @@ async function loadAll() {
   for (let from = 0; ; from += 1000) { const d = await sb.from('podcast_docs').select('id,submission_id,kind,source,url').not('submission_id', 'is', null).range(from, from + 999); if (d.error) break; docs.push(...d.data); if (d.data.length < 1000) break; }
   const e = await sb.from('podcast_episodes').select('*'); eps = e.data || [];
   const t = await sb.from('team_members').select('*').order('role').order('name'); team = t.data || [];
+  const mb = await sb.from('sales_mailboxes').select('*').order('name'); mailboxes = mb.data || [];
+  const kv = await sb.from('app_settings').select('*'); settingsKV = Object.fromEntries((kv.data || []).map((r) => [r.key, r.value]));
 }
 async function getOne(id) {
   if (!LIVE) return subs.find((s) => s.id === id);
@@ -169,7 +172,7 @@ function render() {
     + `<a href="#leads" class="special" ${v === 'leads' ? 'aria-current="page"' : ''}>Find leads</a>`
     + `<a href="#" data-nav="" class="special" ${onList && !ui.brand ? 'aria-current="page"' : ''}>All forms${nNew() ? `<span class="n">${nNew()}</span>` : ''}</a>`;
   $('settingsLink').toggleAttribute('aria-current', v === 'settings');
-  if (v === 'as') { const m = team.find((t) => t.name === id); if (!m) { $('main').innerHTML = '<p class="err">No team member with that name.</p>'; return; } return window.TeamDash.mount($('main'), { sb, role: m.role, name: m.name, as: m.name }); }
+  if (v === 'as') { const m = team.find((t) => t.name === id); if (!m) { $('main').innerHTML = '<p class="err">No team member with that name.</p>'; return; } if (window.TeamDash.showing(m.name)) return; return window.TeamDash.mount($('main'), { sb, role: m.role, name: m.name, as: m.name }); }
   if (v === 'leads') return leads();
   if (v === 'podcast') return podList();
   if (v === 'email') return catList('email_interview');
@@ -347,9 +350,11 @@ async function podPage(id) {
   const salesSees = { new: 'Not with sales yet', docs_ready: 'Not with sales yet', with_sales: 'Guest document to send to the client', client_approved: 'Client approved — waiting for a date', scheduled: `Podcast confirmed · ${MODEL_MODES[e.mode] || ''} · ${when2(e.recording_at)}`, recorded: 'Recorded — editing yet to start', editing: 'Recorded — editing in progress', in_review: 'Edited — in final review', published: 'Published', declined: 'Client declined', earlier: 'Handled earlier in the sheet' }[st] || '';
   const working2 = working === s.id;
   let next = '';
-  if (st === 'new' || st === 'earlier') next = `<p>${st === 'earlier' ? 'This lead was handled earlier in Rubeena’s sheet. Start a fresh journey with new AI documents if needed.' : 'Claude writes the Raw document, Host questions and Guest questions from this guest’s form, in the same format as your recent episodes.'}</p>
+  if (st === 'new' && e.auto) next = `<p>New form — Claude is writing the 3 documents automatically (within about 5 minutes), then the lead goes to the salesperson whose invitation thread is in info@.</p>
+    <button class="link" id="gen" ${working2 ? 'disabled' : ''}>${working2 ? 'Claude is writing…' : 'Write them now instead'}</button>`;
+  else if (st === 'new' || st === 'earlier') next = `<p>${st === 'earlier' ? 'This lead was handled earlier in Rubeena’s sheet. Start a fresh journey with new AI documents if needed.' : 'Claude writes the Raw document, Host questions and Guest questions from this guest’s form, in the same format as your recent episodes.'}</p>
     <button class="pri ai" id="gen" ${working2 ? 'disabled' : ''}>${working2 ? '<span class="spin">✦</span> Claude is writing… about a minute' : '✦ Create documents with AI'}</button>`;
-  else if (st === 'docs_ready') next = `<p>Documents are ready. Check them below, then send the guest to the person who follows up.</p>
+  else if (st === 'docs_ready') next = `<p>${e.auto ? 'Documents are ready. The salesperson is being looked up in info@ (every 5 minutes) — or choose one now.' : 'Documents are ready. Check them below, then send the guest to the person who follows up.'}</p>
     <div class="row2"><select id="owner" aria-label="Follow-up by">${opts(salesList(), e.sales_owner || salesList()[0])}</select><button class="pri" data-step="send">Send to sales</button></div>
     <button class="link" id="gen" ${working2 ? 'disabled' : ''}>${working2 ? 'Claude is rewriting…' : '↻ Write the documents again'}</button>`;
   else if (st === 'with_sales') next = `<p><b>${esc(e.sales_owner || '')}</b> is following up with the client and sharing the guest document.</p>
@@ -360,6 +365,7 @@ async function podPage(id) {
     <label>Date and time<input type="datetime-local" id="recAt" value="${esc(dtLocal(e.recording_at))}"></label>
     <label id="zoomRow">Zoom link<input id="zoomLink" placeholder="https://zoom.us/j/…" value="${esc(e.zoom_link || '')}"></label>
     <button class="${st === 'scheduled' ? '' : 'pri'}" data-step="schedule">${st === 'scheduled' ? 'Save changes' : 'Confirm podcast'}</button>
+    ${st === 'scheduled' && ['studio', 'in_person'].includes(e.mode) ? '<p class="mute">The studio team adds the recording link from their dashboard after the recording.</p>' : ''}
     ${st === 'scheduled' ? `<hr><label>Recording file (admins only)<input id="recUrl" placeholder="Drive or Zoom cloud link" value="${esc(e.recording_url || '')}"></label><button class="pri" data-step="recorded">Mark recorded</button>` : ''}`;
   else if (st === 'recorded') next = `<p>Recorded. ${e.recording_url ? `<a href="${esc(safe(e.recording_url))}" target="_blank" rel="noopener">Open recording</a> <span class="mute">(admins only)</span>` : ''}</p>
     <div class="row2"><select id="editor" aria-label="Editor">${opts(editorList(), e.editor)}</select><button class="pri" data-step="editing">Start editing</button></div>`;
@@ -508,13 +514,18 @@ function settings() {
   const brands = [...BRANDS, ...new Set(forms.map((f) => f.brand).filter((b) => !BRANDS.includes(b)))];
   const sel = (id, name, opts, cur) => `<select data-form="${esc(id)}" data-field="${name}" aria-label="${name}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   const group = (b) => forms.filter((f) => f.brand === b).sort((x, y) => (y.responses || 0) - (x.responses || 0));
-  const role = { sales: 'Sales', editor: 'Editor' };
   $('main').innerHTML = `<h1>Settings</h1>
-  <h2>Team logins</h2><p class="mute">Sales see only the podcast leads sent to them (never the recording file). Editors see only the episodes given to them. You type the password here; it goes straight to Supabase and is not stored anywhere else.</p>
-  ${team.length ? `<div class="tbl"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Login</th><th></th></tr></thead><tbody>${team.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.email)}</td><td>${role[m.role]}</td><td>${m.active ? 'On' : '<span class="mute">Off</span>'}</td><td class="acts"><a class="btnlink" href="#as-${encodeURIComponent(m.name)}">Preview dashboard</a><button data-tmact="${esc(m.user_id)}" data-on="${m.active ? 0 : 1}">${m.active ? 'Turn off' : 'Turn on'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No team logins yet.</div>'}
+  <h2>Team logins</h2><p class="mute">Sales see only their own podcast leads (never the recording file). Studio sees in-studio recordings and adds the recording links. Editors see only the episodes given to them. You type the password here; it goes straight to Supabase and is not stored anywhere else.</p>
+  ${team.length ? `<div class="tbl"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Login</th><th></th></tr></thead><tbody>${team.map((m) => `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.email)}</td><td>${ROLE_NAME[m.role]}</td><td>${m.active ? 'On' : '<span class="mute">Off</span>'}</td><td class="acts"><a class="btnlink" href="#as-${encodeURIComponent(m.name)}">Preview dashboard</a><button data-tmact="${esc(m.user_id)}" data-on="${m.active ? 0 : 1}">${m.active ? 'Turn off' : 'Turn on'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No team logins yet.</div>'}
   <div class="teamforms"><form id="tmForm" class="card"><h3>Add a login</h3><div class="grid2"><label>Name (as used in the CRM)<input id="tmName" required placeholder="Sagarika"></label><label>Email<input id="tmEmail" type="email" required autocomplete="off"></label>
-    <label>Role<select id="tmRole"><option value="sales">Sales</option><option value="editor">Editor</option></select></label><label>Password (10+ characters)<input id="tmPass" type="password" minlength="10" required autocomplete="new-password"></label></div><button class="pri" type="submit">Add login</button></form>
+    <label>Role<select id="tmRole"><option value="sales">Sales</option><option value="editor">Editor</option><option value="studio">Studio</option></select></label><label>Password (10+ characters)<input id="tmPass" type="password" minlength="10" required autocomplete="new-password"></label></div><button class="pri" type="submit">Add login</button></form>
     ${team.length ? `<form id="tmPwForm" class="card"><h3>Set a new password</h3><label>Team member<select id="tmWho">${team.map((m) => `<option value="${esc(m.user_id)}">${esc(m.name)} · ${esc(m.email)}</option>`).join('')}</select></label><label>New password (10+ characters)<input id="tmPw" type="password" minlength="10" required autocomplete="new-password"></label><button type="submit">Save password</button></form>` : ''}</div>
+  <h2>Automation</h2>
+  <div class="card autocard"><label class="chk"><input type="checkbox" id="autoDocs" ${settingsKV.auto_docs === true ? 'checked' : ''}> <b>New podcast forms: Claude writes the 3 documents automatically</b></label>
+    <p class="mute">About $0.14 per form (≈ 100–200 forms a month → $14–28). Then the lead goes straight to the salesperson whose invitation thread is in info@ (found by the info@ helper script). If nobody is found, it waits on the Podcast page for you to pick.</p>
+    <h3>Sales mailboxes</h3><p class="mute">Invitation sender → salesperson name on the dashboard. Anyone else @canadiansme.ca is named from their email.</p>
+    <div class="chips">${mailboxes.map((m) => `<span class="tagpill">${esc(m.email)} → ${esc(m.name)}</span>`).join(' ')}</div>
+    <form id="mbForm" class="row2"><input id="mbEmail" type="email" placeholder="name@canadiansme.ca" required style="max-width:260px"><input id="mbName" placeholder="Name in the CRM" required style="max-width:200px"><button type="submit">Add / change</button></form></div>
   <h2>Fillout forms</h2><p class="mute">Every form in your Fillout account, filed by brand and type. Change a form's brand or type here and its submissions move with it. Switched-off forms (internal or test) are not imported.</p>
   ${brands.filter((b) => group(b).length).map((b) => `<details class="fgroup" ${b === ui.brand ? 'open' : ''}><summary><b>${esc(b)}</b> <span class="mute">${group(b).length} forms · ${group(b).reduce((a, f) => a + (f.responses || 0), 0)} submissions</span></summary>
     <table class="ftable"><thead><tr><th>Form</th><th>Brand</th><th>Type</th><th>Submissions</th><th>Instant</th><th>Import</th></tr></thead><tbody>
@@ -564,6 +575,8 @@ async function teamAdmin(body, ok) {
   catch (er) { toast('Error: ' + er.message); }
 }
 document.addEventListener('submit', (e) => {
+  if (e.target.id === 'mbForm') { e.preventDefault(); if (!LIVE) return toast('Demo mode');
+    sb.from('sales_mailboxes').upsert({ email: $('mbEmail').value.trim().toLowerCase(), name: $('mbName').value.trim() }).then(async ({ error }) => { if (error) return toast('Error: ' + error.message); const mb = await sb.from('sales_mailboxes').select('*').order('name'); mailboxes = mb.data || []; toast('Saved'); settings(); }); }
   if (e.target.id === 'tmForm') { e.preventDefault(); if (!LIVE) return toast('Demo mode'); teamAdmin({ action: 'create', name: $('tmName').value, email: $('tmEmail').value, role: $('tmRole').value, password: $('tmPass').value }, 'Login added'); }
   if (e.target.id === 'tmPwForm') { e.preventDefault(); if (!LIVE) return toast('Demo mode'); teamAdmin({ action: 'password', user_id: $('tmWho').value, password: $('tmPw').value }, 'Password changed'); }
 });
@@ -574,6 +587,7 @@ document.addEventListener('change', (e) => {
   if (el.id === 'cst') { cui.status = el.value; return catList(route()[0] === 'articles' ? 'article' : 'email_interview'); }
   if (el.id === 'gbrand') { gb.brand = el.value; ui.brand = el.value; ui.form = ''; ui.page = 0; store.set('gbrand', el.value); return render(); }
   if (el.id === 'downer') { dui.owner = el.value; return podList(); }
+  if (el.id === 'autoDocs') { if (!LIVE) return toast('Demo mode'); sb.from('app_settings').upsert({ key: 'auto_docs', value: el.checked }).then(({ error }) => { if (error) return toast('Error: ' + error.message); settingsKV.auto_docs = el.checked; toast(el.checked ? 'Automatic documents on' : 'Automatic documents off'); }); return; }
   if (el.dataset.sel) { el.checked ? sel.add(el.dataset.sel) : sel.delete(el.dataset.sel); return leads(); }
   if (el.id === 'selall') { leadRows().slice(0, 500).forEach((s) => (el.checked ? sel.add(s.id) : sel.delete(s.id))); return leads(); }
   if (el.id === 'lfrom' || el.id === 'lto') { lf[el.id === 'lfrom' ? 'from' : 'to'] = el.value; saveLf(); return leads(); }
@@ -605,7 +619,7 @@ async function boot() {
   }
   if (LIVE) {
     const { data: me } = await sb.rpc('whoami');
-    if (me?.role === 'sales' || me?.role === 'editor') return teamBoot(me);
+    if (['sales', 'editor', 'studio'].includes(me?.role)) return teamBoot(me);
     if (me?.role !== 'admin') { $('shell').hidden = false; $('side').hidden = true; $('main').innerHTML = '<p class="err">You are signed in, but this login has no access yet. Ask the admin.</p><p><button id="logout">Sign out</button></p>'; return; }
   }
   $('shell').hidden = false; $('main').innerHTML = '<p class="mute">Loading submissions…</p>';
@@ -618,9 +632,9 @@ function teamBoot(me) {
   TEAM = me;
   document.body.classList.add('teammode');
   $('shell').hidden = false;
-  $('mode').textContent = `${me.role === 'sales' ? 'Sales' : 'Editor'} · ${me.name}`;
+  $('mode').textContent = `${ROLE_NAME[me.role]} · ${me.name}`;
   document.querySelector('.brandpick').hidden = true; document.querySelector('.navgroup').hidden = true; $('settingsLink').hidden = true;
-  const label = me.role === 'sales' ? 'My podcast leads' : 'My editing';
+  const label = { sales: 'My podcast leads', editor: 'My editing', studio: 'Studio recordings' }[me.role];
   const nav = (n) => ($('nav3').innerHTML = `<a href="#" aria-current="page">${ico('podcast')}<span class="lbl">${label}</span>${n ? `<span class="n">${n}</span>` : ''}</a>`);
   nav(0);
   const out = document.createElement('button'); out.id = 'logout'; out.className = 'iconbtn'; out.title = 'Sign out'; out.setAttribute('aria-label', 'Sign out');
