@@ -69,7 +69,8 @@ function makeDoc_(d) {
   const body = doc.getBody();
   body.clear();
   String(d.body || '').replace(/\r/g, '').split('\n').forEach((line, i) => {
-    const p = i === 0 ? body.getChild(0).asParagraph().setText(line) : body.appendParagraph(line);
+    const p = i === 0 ? body.getChild(0).asParagraph() : body.appendParagraph(line);
+    if (i === 0) p.setText(line);
     const t = line.trim();
     if (/^(Title Suggestions|Suggested titles?|YouTube Thumbnail Text|Questions|Segment \d+.*|Intro.*|Outro.*|Closing.*|Rapid Fire.*|Script flow|Title ideas)$/i.test(t)) p.setHeading(DocumentApp.ParagraphHeading.HEADING2);
   });
