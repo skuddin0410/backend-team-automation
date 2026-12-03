@@ -151,3 +151,6 @@ article.doc h4:first-child{margin-top:0}
 article.doc p{margin:0 0 8px;max-width:75ch}article.doc p.li{padding-left:16px;position:relative}article.doc p.li::before{content:"•";position:absolute;left:2px}
 article.doc hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 .pre{white-space:pre-wrap;margin:0;font-size:15px}
+
+.side-box dl{grid-template-columns:78px minmax(0,1fr);gap:6px 10px;font-size:14px}
+.rec{grid-template-columns:minmax(0,1fr) 330px}
