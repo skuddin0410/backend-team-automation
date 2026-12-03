@@ -20,11 +20,28 @@ function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = '
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('pcrm_' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('pcrm_' + k, JSON.stringify(v)); } catch {} } };
 
 let sb = null, forms = [], subs = [], runs = [], live = false, busy = false;
-const ui = { brand: store.get('brand', 'CanadianSME'), type: 'podcast', form: '', status: '', q: '', page: 0 };
+const ui = { brand: store.get('brand', 'CanadianSME'), type: 'podcast', form: '', status: '', q: '', page: 0, navOpen: store.get('navOpen', true) };
+// Find leads: saved filters
+const lf = Object.assign({ q: '', brands: [], types: [], industries: [], sizes: [], provinces: [], from: '', to: '', status: '', email: true, dedupe: true }, store.get('leads', {}));
+const sel = new Set();
+const INDUSTRIES = ['Manufacturing', 'Technology & Software', 'AI & Data', 'Professional Services', 'Marketing & Media', 'Finance & Insurance', 'Real Estate & Construction', 'Health & Wellness', 'Retail & E-commerce', 'Food & Beverage', 'Education & Training', 'Non-profit & Associations', 'Transportation & Logistics', 'Energy & Environment', 'Hospitality & Tourism', 'HR & Staffing', 'Beauty & Fashion', 'Agriculture', 'Government & Public Sector', 'Other'];
+const SIZES = ['1-10', '11-50', '51-200', '201-1000', '1000+'];
+const PROV = { ON: 'Ontario', BC: 'British Columbia', AB: 'Alberta', QC: 'Quebec', MB: 'Manitoba', SK: 'Saskatchewan', NS: 'Nova Scotia', NB: 'New Brunswick', NL: 'Newfoundland and Labrador', PE: 'Prince Edward Island', YT: 'Yukon', NT: 'Northwest Territories', NU: 'Nunavut' };
+// "ON", "ontario", "Toronto, Ontario" → "Ontario"; anything else → "Outside Canada / other"
+function province(raw) {
+  const t = String(raw || '').trim(); if (!t) return '';
+  const up = t.toUpperCase().replace(/[^A-Z ]/g, ' ');
+  for (const [k, v] of Object.entries(PROV)) if (up.split(/\s+/).includes(k) || up.includes(v.toUpperCase()) || (k === 'QC' && /QU[EÉ]BEC/i.test(t)) || (k === 'PE' && /PEI/.test(up))) return v;
+  if (/TORONTO|OTTAWA|MISSISSAUGA|BRAMPTON|WATERLOO|HAMILTON|LONDON ON/.test(up)) return 'Ontario';
+  if (/VANCOUVER|VICTORIA/.test(up)) return 'British Columbia';
+  if (/CALGARY|EDMONTON/.test(up)) return 'Alberta';
+  if (/MONTR[EÉ]AL/.test(up)) return 'Quebec';
+  return 'Outside Canada / other';
+}
 const formName = (id) => forms.find((f) => f.id === id)?.name || '';
 
 // ---------- data ----------
-const COLS = 'id,form_id,brand,category,submitted_at,business_name,founder_name,email,phone,province,status,guests';
+const COLS = 'id,form_id,brand,category,submitted_at,business_name,founder_name,email,phone,website,province,employees,status,guests,industry,employee_band';
 async function loadAll() {
   if (!LIVE) return demo();
   const f = await sb.from('forms').select('*').order('name'); if (f.error) throw f.error; forms = f.data;
@@ -97,22 +114,29 @@ function demo() {
       ['Work Email Only', 'EmailInput', name.split(' ')[0].toLowerCase() + '@example.com'], ['Phone number', 'PhoneNumber', '+1 416 555 01' + String(10 + i)], ['Province', 'ShortAnswer', prov], ['No of Employees', 'ShortAnswer', String(5 + i * 3)],
       ['Description of your business, products and services offered', 'LongAnswer', `${co} helps Canadian small businesses work smarter.`]].map(([q, type, value]) => ({ q, type, value }));
     return { id: 'demo' + i, form_id: f.id, brand: f.brand, category: f.category, submitted_at: ago(i * 2.3), business_name: co, founder_name: name,
-      email: answers[3].value, phone: answers[4].value, province: prov, status: i < 3 ? 'new' : i % 6 === 5 ? 'not_fit' : 'reviewed', guests, answers, notes: '' };
+      email: answers[3].value, phone: answers[4].value, website: 'https://example.com', employees: String(5 + i * 3), industry: ['Manufacturing', 'Technology & Software', 'Professional Services', 'Food & Beverage', 'Marketing & Media'][i % 5], employee_band: ['1-10', '11-50', '51-200'][i % 3], province: prov, status: i < 3 ? 'new' : i % 6 === 5 ? 'not_fit' : 'reviewed', guests, answers, notes: '' };
   });
   forms.forEach((f) => (f.responses = subs.filter((s) => s.form_id === f.id).length));
   runs = [{ id: 1, started_at: ago(0.2), finished_at: ago(0.2), result: { forms_checked: 11, copied: 3 } }];
 }
 
 // ---------- views ----------
-function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; return [h === 'settings' ? 'settings' : 'list', null]; }
+function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; return [h === 'settings' || h === 'leads' ? h : 'list', null]; }
 
 function render() {
   const [v, id] = route();
   const nNew = (b) => subs.filter((s) => s.status === 'new' && (!b || s.brand === b)).length;
   const shown = BRANDS.filter((b) => forms.some((f) => f.brand === b && f.active) || subs.some((s) => s.brand === b));
-  $('nav').innerHTML = shown.map((b) => { const n = nNew(b); return `<a href="#" data-nav="${esc(b)}" ${v !== 'settings' && ui.brand === b ? 'aria-current="page"' : ''}>${esc(b)}${n ? `<span class="n">${n}</span>` : ''}</a>`; }).join('')
-    + `<a href="#" data-nav="" class="allnav" ${v !== 'settings' && !ui.brand ? 'aria-current="page"' : ''}>All forms${nNew() ? `<span class="n">${nNew()}</span>` : ''}</a>`;
+  const onList = v === 'list';
+  $('navhead').setAttribute('aria-expanded', ui.navOpen);
+  $('nav').hidden = !ui.navOpen;
+  $('nav').innerHTML = shown.map((b) => { const n = nNew(b); return `<a href="#" data-nav="${esc(b)}" ${onList && ui.brand === b ? 'aria-current="page"' : ''}>${esc(b)}${n ? `<span class="n">${n}</span>` : ''}</a>`; }).join('')
+    + `<a href="#leads" class="special" ${v === 'leads' ? 'aria-current="page"' : ''}>Find leads</a>`
+    + `<a href="#" data-nav="" class="special" ${onList && !ui.brand ? 'aria-current="page"' : ''}>All forms${nNew() ? `<span class="n">${nNew()}</span>` : ''}</a>`;
   $('nav2').innerHTML = `<a href="#settings" ${v === 'settings' ? 'aria-current="page"' : ''}>Settings</a>`;
+  const th = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  document.querySelectorAll('[data-theme-set]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.themeSet === th));
+  if (v === 'leads') return leads();
   if (v === 'settings') return settings();
   if (v === 'record') return record(id);
   list();
@@ -140,26 +164,83 @@ function list() {
   const rows = filtered(), pages = Math.max(1, Math.ceil(rows.length / PAGE));
   ui.page = Math.min(ui.page, pages - 1);
   const show = rows.slice(ui.page * PAGE, ui.page * PAGE + PAGE);
-  const last = forms.map((f) => f.last_synced_at).filter(Boolean).sort().pop();
   const keep = document.activeElement?.id === 'q';
   const days = (n) => inType.filter((s) => Date.now() - new Date(s.submitted_at) < n * 864e5).length;
   const many = typeForms.length > 1;
   const people = (s) => (s.guests || []).map((g) => `${esc(g.name)}${g.title ? `<small>${esc(g.title)}</small>` : ''}`).join('') || esc(s.founder_name || '');
-  $('main').innerHTML = `<div class="top"><div><h1>${esc(ui.brand || 'All forms')}</h1><p class="mute">Fillout forms · arrive instantly · <span class="live ${live || !LIVE ? '' : 'off'}"><i></i>${LIVE ? (live ? 'live' : 'connecting…') : 'demo'}</span> · last full check ${esc(when(last))}</p></div>
-    <button class="refresh ${busy ? 'spin' : ''}" id="refresh" ${busy ? 'disabled' : ''}>${ICON}${busy ? 'Refreshing…' : 'Refresh'}</button></div>
-  <div class="tabs">${types.map((t) => { const c = inBrand.filter((s) => s.category === t); const n = c.filter((s) => s.status === 'new').length;
-    return `<button data-type="${t}" aria-pressed="${ui.type === t}">${esc(TYPES[t])}<span>${c.length}</span>${n ? `<em>${n} new</em>` : ''}</button>`; }).join('')}</div>
+  $('main').innerHTML = `<div class="top"><h1>${esc(ui.brand || 'All forms')}</h1>
+    <div class="topr"><span class="live ${live || !LIVE ? '' : 'off'}"><i></i>${LIVE ? (live ? 'Live' : 'Connecting…') : 'Demo'}</span><button class="refresh ${busy ? 'spin' : ''}" id="refresh" ${busy ? 'disabled' : ''}>${ICON}${busy ? 'Refreshing…' : 'Refresh'}</button></div></div>
+  <div class="tabrow"><div class="tabs">${types.map((t) => { const n = inBrand.filter((s) => s.category === t && s.status === 'new').length;
+    return `<button data-type="${t}" aria-pressed="${ui.type === t}">${esc(TYPES[t])}${n ? `<em>${n} new</em>` : ''}</button>`; }).join('')}</div>
+    <span class="stats">${inType.filter((s) => s.status === 'new').length} new · ${days(7)} this week · ${days(30)} last 30 days · ${inType.length.toLocaleString()} total</span></div>
   ${ui.brand === 'Indigenous' && !inBrand.some((s) => s.category === 'podcast') && ui.type === 'podcast' ? '<p class="hint">No Indigenous podcast form in Fillout yet — send the link and it will show here.</p>' : ''}
-  <div class="stats"><span><b>${inType.filter((s) => s.status === 'new').length}</b>new</span><span><b>${days(7)}</b>this week</span><span><b>${days(30)}</b>last 30 days</span><span><b>${inType.length}</b>total</span></div>
   <div class="bar"><input id="q" placeholder="Search business, person, email, province" value="${esc(ui.q)}" aria-label="Search">
     ${many ? `<select id="fm" aria-label="Form"><option value="">All ${typeForms.length} ${esc(TYPES[ui.type].toLowerCase())} forms</option>${typeForms.map((f) => `<option value="${esc(f.id)}" ${ui.form === f.id ? 'selected' : ''}>${esc(f.name)} (${f.n})</option>`).join('')}</select>` : ''}
     <select id="st" aria-label="Status"><option value="">All statuses</option>${Object.entries(STATUS).map(([k, n]) => `<option value="${k}" ${ui.status === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-  ${show.length ? `<table><thead><tr><th>Submitted</th><th>Business</th><th>${ui.type === 'podcast' ? 'Guests' : 'Person'}</th><th>Email</th><th>Phone</th><th>Province</th>${many && !ui.form ? '<th>Form</th>' : ''}${ui.brand ? '' : '<th>Brand</th>'}<th>Status</th></tr></thead><tbody>
+  ${show.length ? `<div class="tbl"><table><thead><tr><th>Submitted</th><th>Business</th><th>${ui.type === 'podcast' ? 'Guests' : 'Person'}</th><th>Email</th><th>Phone</th><th>Province</th>${many && !ui.form ? '<th>Form</th>' : ''}${ui.brand ? '' : '<th>Brand</th>'}<th>Status</th></tr></thead><tbody>
   ${show.map((s) => `<tr data-id="${esc(s.id)}" class="${s.status === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(s.business_name || '—')}</b></td><td>${people(s)}</td><td>${esc(s.email)}</td><td class="d">${esc(s.phone)}</td><td>${esc(s.province)}</td>${many && !ui.form ? `<td class="fn">${esc(formName(s.form_id))}</td>` : ''}${ui.brand ? '' : `<td>${esc(s.brand)}</td>`}<td><span class="pill ${esc(s.status)}">${esc(STATUS[s.status])}</span></td></tr>`).join('')}
-  </tbody></table><div class="pager"><span class="mute">${ui.page * PAGE + 1}–${ui.page * PAGE + show.length} of ${rows.length}</span><button id="prev" ${ui.page ? '' : 'disabled'}>Previous</button><button id="next" ${ui.page < pages - 1 ? '' : 'disabled'}>Next</button></div>`
+  </tbody></table></div><div class="pager"><span class="mute">${ui.page * PAGE + 1}–${ui.page * PAGE + show.length} of ${rows.length.toLocaleString()}</span><button id="prev" ${ui.page ? '' : 'disabled'}>Previous</button><button id="next" ${ui.page < pages - 1 ? '' : 'disabled'}>Next</button></div>`
   : `<div class="empty">${inType.length ? 'Nothing matches these filters.' : 'No forms submitted here yet.'}</div>`}`;
   if (keep) { const i = $('q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
+
+// ---------- Find leads ----------
+function leadRows() {
+  const q = lf.q.toLowerCase(), from = lf.from ? new Date(lf.from) : null, to = lf.to ? new Date(lf.to + 'T23:59:59') : null;
+  let rows = subs.filter((s) => (!lf.brands.length || lf.brands.includes(s.brand)) && (!lf.types.length || lf.types.includes(s.category)) &&
+    (!lf.industries.length || lf.industries.includes(s.industry || 'Not tagged yet')) && (!lf.sizes.length || lf.sizes.includes(s.employee_band || 'Unknown')) &&
+    (!lf.provinces.length || lf.provinces.includes(province(s.province) || 'Not given')) && (!lf.status || s.status === lf.status) && (!lf.email || s.email) &&
+    (!from || new Date(s.submitted_at) >= from) && (!to || new Date(s.submitted_at) <= to) &&
+    (!q || [s.business_name, s.founder_name, s.email, s.website, ...(s.guests || []).map((g) => g.name + ' ' + g.title)].join(' ').toLowerCase().includes(q)));
+  if (lf.dedupe) { const seen = new Set(); rows = rows.filter((s) => { const k = (s.email || s.business_name || s.id).toLowerCase().trim(); if (seen.has(k)) return false; seen.add(k); return true; }); }
+  return rows;
+}
+function leads() {
+  const rows = leadRows(), show = rows.slice(0, 500);
+  const count = (key, v) => subs.filter((s) => key(s) === v).length;
+  const chips = (field, opts, label = (x) => x) => `<div class="chips">${opts.map((o) => `<button data-lf="${field}" data-v="${esc(o)}" aria-pressed="${lf[field].includes(o)}">${esc(label(o))}</button>`).join('')}</div>`;
+  const head = (t, f) => `<h3>${t}${lf[f].length ? `<button class="link" data-lfclear="${f}">Clear</button>` : ''}</h3>`;
+  const tagged = subs.filter((s) => s.industry).length;
+  const provs = [...Object.values(PROV), 'Outside Canada / other', 'Not given'].filter((p) => count((s) => province(s.province) || 'Not given', p));
+  const person = (s) => (s.guests?.[0]?.name || s.founder_name || '');
+  const title = (s) => (s.guests?.[0]?.title || '');
+  const allOn = show.length && show.every((s) => sel.has(s.id));
+  const keep = document.activeElement?.id === 'lq';
+  $('main').innerHTML = `<div class="top"><h1>Find leads</h1><div class="topr"><span class="stats">${tagged.toLocaleString()} of ${subs.length.toLocaleString()} forms tagged by industry</span></div></div>
+  <div class="leads"><aside class="fpanel">
+    <h3>Search</h3><input id="lq" placeholder="Name, company, title, email" value="${esc(lf.q)}">
+    ${head('Industry', 'industries')}${chips('industries', [...INDUSTRIES, 'Not tagged yet'])}
+    ${head('Employees', 'sizes')}${chips('sizes', [...SIZES, 'Unknown'])}
+    ${head('Province', 'provinces')}${chips('provinces', provs)}
+    ${head('Brand', 'brands')}${chips('brands', BRANDS.filter((b) => subs.some((s) => s.brand === b)))}
+    ${head('Type of form', 'types')}${chips('types', Object.keys(TYPES), (t) => TYPES[t])}
+    <h3>Submitted</h3><div class="two"><input type="date" id="lfrom" value="${esc(lf.from)}" aria-label="From"><input type="date" id="lto" value="${esc(lf.to)}" aria-label="To"></div>
+    <h3>Status</h3><select id="lst"><option value="">Any</option>${Object.entries(STATUS).map(([k, n]) => `<option value="${k}" ${lf.status === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
+    <h3>Options</h3><label class="chk"><input type="checkbox" id="lemail" ${lf.email ? 'checked' : ''}> Has an email</label>
+    <label class="chk" style="margin-top:6px"><input type="checkbox" id="ldedupe" ${lf.dedupe ? 'checked' : ''}> One row per company</label>
+    <p style="margin-top:14px"><button id="lreset">Reset filters</button></p>
+  </aside>
+  <section><div class="lbar"><span><span class="big">${rows.length.toLocaleString()}</span> <span class="mute">leads${sel.size ? ` · ${sel.size} selected` : ''}</span></span>
+    <span class="topr"><button id="dlsel" ${sel.size ? '' : 'disabled'}>Download selected</button><button class="pri" id="dlall" ${rows.length ? '' : 'disabled'}>Download all ${rows.length.toLocaleString()} (CSV)</button></span></div>
+  ${rows.length ? `<div class="tbl"><table><thead><tr><th class="cb"><input type="checkbox" id="selall" aria-label="Select all shown" ${allOn ? 'checked' : ''}></th><th>Business</th><th>Person</th><th>Email</th><th>Industry</th><th>Employees</th><th>Province</th><th>Brand · form</th><th>Submitted</th></tr></thead><tbody>
+  ${show.map((s) => `<tr><td class="cb"><input type="checkbox" data-sel="${esc(s.id)}" aria-label="Select" ${sel.has(s.id) ? 'checked' : ''}></td><td><a href="#s-${esc(s.id)}"><b>${esc(s.business_name || '—')}</b></a></td><td>${esc(person(s))}${title(s) ? `<small>${esc(title(s))}</small>` : ''}</td><td>${esc(s.email)}</td><td>${s.industry ? `<span class="tagpill">${esc(s.industry)}</span>` : '<span class="mute">—</span>'}</td><td class="d">${esc(s.employee_band || s.employees || '')}</td><td>${esc(province(s.province))}</td><td><small>${esc(s.brand)} · ${esc(TYPES[s.category] || '')}</small></td><td class="d">${esc(day(s.submitted_at))}</td></tr>`).join('')}
+  </tbody></table></div>${rows.length > show.length ? `<p class="mute" style="font-size:13px">Showing the first 500 here — the download includes all ${rows.length.toLocaleString()}.</p>` : ''}`
+  : '<div class="empty">No leads match these filters.</div>'}</section></div>`;
+  if (keep) { const i = $('lq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+}
+function csv(rows) {
+  const cols = [['Business', (s) => s.business_name], ['Contact person', (s) => s.guests?.[0]?.name || s.founder_name], ['Title', (s) => s.guests?.[0]?.title], ['Email', (s) => s.email], ['Phone', (s) => s.phone],
+    ['Website', (s) => s.website], ['Province', (s) => province(s.province)], ['Employees', (s) => s.employees], ['Employee band', (s) => s.employee_band], ['Industry', (s) => s.industry],
+    ['Brand', (s) => s.brand], ['Type of form', (s) => TYPES[s.category]], ['Form', (s) => formName(s.form_id)], ['Submitted', (s) => s.submitted_at?.slice(0, 10)], ['Status', (s) => STATUS[s.status]]];
+  const cell = (v) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const text = [cols.map((c) => c[0]).join(','), ...rows.map((r) => cols.map((c) => cell(c[1](r))).join(','))].join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' }));
+  a.download = `leads-${new Date().toLocaleDateString('en-CA')}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast(`Downloaded ${rows.length.toLocaleString()} leads`);
+}
+const saveLf = () => store.set('leads', lf);
 
 function fileLinks(v, img) {
   const arr = Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : [];
@@ -209,6 +290,16 @@ function settings() {
 
 // ---------- events ----------
 document.addEventListener('click', (e) => {
+  if (e.target.closest('#navhead')) { ui.navOpen = !ui.navOpen; store.set('navOpen', ui.navOpen); return render(); }
+  const th = e.target.closest('[data-theme-set]');
+  if (th) { document.documentElement.dataset.theme = th.dataset.themeSet; store.set('theme', th.dataset.themeSet); return render(); }
+  const chip = e.target.closest('[data-lf]');
+  if (chip) { const arr = lf[chip.dataset.lf], v = chip.dataset.v; const k = arr.indexOf(v); k >= 0 ? arr.splice(k, 1) : arr.push(v); saveLf(); return leads(); }
+  const clr = e.target.closest('[data-lfclear]');
+  if (clr) { lf[clr.dataset.lfclear] = []; saveLf(); return leads(); }
+  if (e.target.id === 'lreset') { Object.assign(lf, { q: '', brands: [], types: [], industries: [], sizes: [], provinces: [], from: '', to: '', status: '', email: true, dedupe: true }); sel.clear(); saveLf(); return leads(); }
+  if (e.target.id === 'dlall') return csv(leadRows());
+  if (e.target.id === 'dlsel') return csv(leadRows().filter((s) => sel.has(s.id)));
   const nav = e.target.closest('[data-nav]');
   if (nav) { e.preventDefault(); ui.brand = nav.dataset.nav; ui.type = 'podcast'; ui.form = ''; ui.page = 0; store.set('brand', ui.brand); if (location.hash && location.hash !== '#') location.hash = ''; else render(); scrollTo(0, 0); return; }
   const t = e.target.closest('button,tr[data-id]'); if (!t) return;
@@ -222,9 +313,14 @@ document.addEventListener('click', (e) => {
   if (t.id === 'saveNotes') { save(id, { notes: $('notes').value }).then(() => toast('Notes saved')).catch((er) => toast('Error: ' + er.message)); return; }
   if (t.id === 'logout') sb.auth.signOut().then(() => location.reload());
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
+document.addEventListener('input', (e) => { if (e.target.id === 'lq') { lf.q = e.target.value; saveLf(); return leads(); } if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.dataset.sel) { el.checked ? sel.add(el.dataset.sel) : sel.delete(el.dataset.sel); return leads(); }
+  if (el.id === 'selall') { leadRows().slice(0, 500).forEach((s) => (el.checked ? sel.add(s.id) : sel.delete(s.id))); return leads(); }
+  if (el.id === 'lfrom' || el.id === 'lto') { lf[el.id === 'lfrom' ? 'from' : 'to'] = el.value; saveLf(); return leads(); }
+  if (el.id === 'lst') { lf.status = el.value; saveLf(); return leads(); }
+  if (el.id === 'lemail' || el.id === 'ldedupe') { lf[el.id === 'lemail' ? 'email' : 'dedupe'] = el.checked; saveLf(); return leads(); }
   if (el.id === 'st') { ui.status = el.value; ui.page = 0; list(); }
   if (el.id === 'fm') { ui.form = el.value; ui.page = 0; list(); }
   if (el.dataset.form && el.dataset.field) {
