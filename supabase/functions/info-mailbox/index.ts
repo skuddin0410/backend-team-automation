@@ -17,11 +17,14 @@ Deno.serve(async (req) => {
   const now = new Date().toISOString();
 
   if (b.action === "pending") {
+    // Until the admin switches "mailbox_live" on (Settings), only DEMO leads are handled — real leads are left alone
+    const { data: lv } = await db.from("app_settings").select("value").eq("key", "mailbox_live").maybeSingle();
+    const isLive = lv?.value === true;
     // leads whose salesperson is not known yet (searched at most every 30 minutes, for 30 days)
     const since = new Date(Date.now() - 30 * 864e5).toISOString(), again = new Date(Date.now() - 30 * 6e4).toISOString();
     const { data: eps } = await db.from("podcast_episodes").select("submission_id,owner_checked_at,submissions!inner(email,business_name,website,guests,submitted_at,is_demo)")
       .is("sales_owner", null).eq("auto", true).in("stage", ["new", "docs_ready"]).eq("submissions.is_demo", false).gte("submissions.submitted_at", since).limit(40);
-    const owners = (eps ?? []).filter((e) => !e.owner_checked_at || e.owner_checked_at < again).slice(0, 15).map((e) => {
+    const owners = !isLive ? [] : (eps ?? []).filter((e) => !e.owner_checked_at || e.owner_checked_at < again).slice(0, 15).map((e) => {
       const s = e.submissions as unknown as { email: string; business_name: string; website: string; guests: { name: string }[] };
       return { id: e.submission_id, email: s.email, company: s.business_name, website: s.website, guests: (s.guests || []).map((g) => g.name) };
     });
@@ -30,10 +33,11 @@ Deno.serve(async (req) => {
     const { data: live } = await db.from("podcast_episodes").select("submission_id").or("auto.eq.true,sales_owner.not.is.null")
       .not("stage", "in", "(published,declined)").limit(1000);
     const ids = (live ?? []).map((e) => e.submission_id);
-    const { data: dd } = ids.length ? await db.from("podcast_docs").select("id,submission_id,kind,guest_name,company,brand,body,submissions!inner(is_demo)")
+    const { data: dd } = ids.length ? await db.from("podcast_docs").select("id,submission_id,kind,guest_name,company,brand,body,submissions!inner(is_demo,website)")
       .is("url", null).in("source", ["claude", "edited"]).in("submission_id", ids).order("created_at").limit(30) : { data: [] };
-    const docs = (dd ?? []).filter((d) => !(d.submissions as unknown as { is_demo: boolean }).is_demo || d.kind === "guest").slice(0, 12)
-      .map((d) => ({ doc_id: d.id, submission_id: d.submission_id, kind: d.kind, guest_name: d.guest_name, company: d.company, brand: d.brand, body: d.body }));
+    const sub = (d: { submissions: unknown }) => d.submissions as unknown as { is_demo: boolean; website: string };
+    const docs = (dd ?? []).filter((d) => sub(d).is_demo ? d.kind !== "sk_main" : isLive).slice(0, 12)
+      .map((d) => ({ doc_id: d.id, submission_id: d.submission_id, kind: d.kind, guest_name: d.guest_name, company: d.company, brand: d.brand, body: d.body, website: sub(d).website }));
     return res({ owners, docs });
   }
 
