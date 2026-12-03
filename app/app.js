@@ -3,7 +3,10 @@
 {
 const CFG = window.PP_CONFIG || {};
 const LIVE = !!(CFG.supabaseUrl && CFG.supabaseKey);
-const STATUS = { new: 'New', reviewed: 'Reviewed', not_fit: 'Not a fit' };
+const STATUS = { new: 'New', reviewed: 'Read', not_fit: 'Not a fit' };
+// Brand tabs, in this order. Indigenous has no Fillout podcast form connected yet.
+const BRANDS = ['CanadianSME', 'She & Success', 'Indigenous', 'Startup Growth', 'Black Business', 'AI Business'];
+const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>';
 const PAGE = 50;
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +16,7 @@ const day = (t) => new Date(t).toLocaleDateString(undefined, { year: 'numeric', 
 const when = (t) => t ? new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'never';
 function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (e.style.display = 'none'), 3000); }
 
-let sb = null, forms = [], subs = [], runs = [];
+let sb = null, forms = [], subs = [], runs = [], live = false, busy = false;
 const ui = { brand: '', status: '', q: '', page: 0 };
 
 // ---------- data ----------
@@ -36,15 +39,30 @@ async function save(id, patch) {
   if (LIVE) { const r = await sb.from('submissions').update(patch).eq('id', id); if (r.error) throw r.error; }
   Object.assign(subs.find((s) => s.id === id), patch);
 }
-async function syncNow(btn) {
-  if (!LIVE) { toast('Demo mode — sync works on the live version'); return; }
-  btn.disabled = true; btn.textContent = 'Syncing… (first run can take a minute)';
+// Refresh: reload from the database at once, then ask Fillout for anything missed and reload again.
+async function refresh() {
+  if (busy) return;
+  busy = true; render();
   try {
-    const { data, error } = await sb.functions.invoke('fillout-sync');
-    if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
-    await loadAll(); toast('Synced: ' + Object.entries(data.copied).map(([k, v]) => `${k} ${v}`).join(' · '));
-  } catch (e) { toast('Sync failed: ' + e.message); }
-  render();
+    if (LIVE) {
+      await loadAll(); render();
+      const { error } = await sb.functions.invoke('fillout-sync');
+      if (error) throw error;
+      await loadAll();
+    } else await new Promise((r) => setTimeout(r, 600));
+    toast('Up to date');
+  } catch (e) { toast('Refresh failed: ' + e.message); }
+  busy = false; render();
+}
+function listen() {
+  sb.channel('subs').on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, (p) => {
+    const r = p.new; if (!r?.id) return;
+    const i = subs.findIndex((x) => x.id === r.id);
+    const row = { id: r.id, form_id: r.form_id, brand: r.brand, submitted_at: r.submitted_at, business_name: r.business_name, founder_name: r.founder_name, email: r.email, phone: r.phone, province: r.province, status: r.status, guests: r.guests };
+    if (i >= 0) subs[i] = { ...subs[i], ...row };
+    else { subs.unshift(row); toast(`New form: ${r.business_name || 'submission'} (${r.brand})`); }
+    if (route()[0] !== 'record') render();
+  }).subscribe((st) => { live = st === 'SUBSCRIBED'; if (route()[0] !== 'record') render(); });
 }
 
 // ---------- demo data (invented) ----------
@@ -83,7 +101,8 @@ function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) ret
 function render() {
   const [v, id] = route();
   const newCount = subs.filter((s) => s.status === 'new').length;
-  $('nav').innerHTML = `<a href="#" ${v !== 'settings' ? 'aria-current="page"' : ''}>Submissions${newCount ? `<span>${newCount} new</span>` : ''}</a><a href="#settings" ${v === 'settings' ? 'aria-current="page"' : ''}>Fillout settings</a>`;
+  $('nav').innerHTML = `<a href="#" ${v !== 'settings' ? 'aria-current="page"' : ''}>Form submissions${newCount ? `<span class="n">${newCount}</span>` : ''}</a>`;
+  $('nav2').innerHTML = `<a href="#settings" ${v === 'settings' ? 'aria-current="page"' : ''}>Settings</a>`;
   if (v === 'settings') return settings();
   if (v === 'record') return record(id);
   list();
@@ -99,15 +118,20 @@ function list() {
   ui.page = Math.min(ui.page, pages - 1);
   const show = rows.slice(ui.page * PAGE, ui.page * PAGE + PAGE);
   const last = forms.map((f) => f.last_synced_at).filter(Boolean).sort().pop();
-  const brands = [...new Set(forms.map((f) => f.brand))];
   const keep = document.activeElement?.id === 'q';
-  $('main').innerHTML = `<div class="top"><div><h1>Podcast submissions</h1><p class="mute">From Fillout · checked daily 9:00 am IST · last sync ${esc(when(last))}</p></div><button class="pri" id="sync">Sync now</button></div>
-  <div class="tabs">${[['', 'All brands', subs.length], ...brands.map((b) => [b, b, subs.filter((s) => s.brand === b).length])].map(([k, n, c]) => `<button data-brand="${esc(k)}" aria-pressed="${ui.brand === k}">${esc(n)}<span>${c}</span></button>`).join('')}</div>
+  const inBrand = ui.brand ? subs.filter((s) => s.brand === ui.brand) : subs;
+  const days = (n) => inBrand.filter((s) => Date.now() - new Date(s.submitted_at) < n * 864e5).length;
+  const guestCell = (s) => (s.guests || []).map((g) => `${esc(g.name)}${g.title ? `<small>${esc(g.title)}</small>` : ''}`).join('') || esc(s.founder_name || '');
+  $('main').innerHTML = `<div class="top"><div><h1>Form submissions</h1><p class="mute">Podcast forms from Fillout · arrive instantly · <span class="live ${live || !LIVE ? '' : 'off'}"><i></i>${LIVE ? (live ? 'live' : 'connecting…') : 'demo'}</span> · last full check ${esc(when(last))}</p></div>
+    <button class="refresh ${busy ? 'spin' : ''}" id="refresh" ${busy ? 'disabled' : ''}>${ICON}${busy ? 'Refreshing…' : 'Refresh'}</button></div>
+  <div class="tabs">${[['', 'All brands', subs.length], ...BRANDS.map((b) => [b, b, subs.filter((s) => s.brand === b).length])].map(([k, n, c]) => `<button data-brand="${esc(k)}" aria-pressed="${ui.brand === k}" class="${k && !c ? 'empty-tab' : ''}">${esc(n)}<span>${c}</span></button>`).join('')}</div>
+  ${ui.brand === 'Indigenous' && !inBrand.length ? '<p class="hint">No Indigenous podcast form is connected yet — send the Fillout link and it will show here.</p>' : ''}
+  <div class="stats"><span><b>${inBrand.filter((s) => s.status === 'new').length}</b>new</span><span><b>${days(7)}</b>this week</span><span><b>${days(30)}</b>last 30 days</span><span><b>${inBrand.length}</b>total</span></div>
   <div class="bar"><input id="q" placeholder="Search business, guest, email, province" value="${esc(ui.q)}" aria-label="Search"><select id="st" aria-label="Status"><option value="">All statuses</option>${Object.entries(STATUS).map(([k, n]) => `<option value="${k}" ${ui.status === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-  ${show.length ? `<table><thead><tr><th>Submitted</th><th>Business</th><th>Guests</th><th>Email</th><th>Province</th><th>Brand</th><th>Status</th></tr></thead><tbody>
-  ${show.map((s) => `<tr data-id="${esc(s.id)}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(s.business_name || '—')}</b></td><td>${esc((s.guests || []).map((g) => g.name).join(', ') || s.founder_name || '')}</td><td>${esc(s.email)}</td><td>${esc(s.province)}</td><td>${esc(s.brand)}</td><td><span class="pill ${esc(s.status)}">${esc(STATUS[s.status])}</span></td></tr>`).join('')}
+  ${show.length ? `<table><thead><tr><th>Submitted</th><th>Business</th><th>Guests</th><th>Email</th><th>Phone</th><th>Province</th><th>Brand</th><th>Status</th></tr></thead><tbody>
+  ${show.map((s) => `<tr data-id="${esc(s.id)}" class="${s.status === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(s.business_name || '—')}</b></td><td>${guestCell(s)}</td><td>${esc(s.email)}</td><td class="d">${esc(s.phone)}</td><td>${esc(s.province)}</td><td>${esc(s.brand)}</td><td><span class="pill ${esc(s.status)}">${esc(STATUS[s.status])}</span></td></tr>`).join('')}
   </tbody></table><div class="pager"><span class="mute">${ui.page * PAGE + 1}–${ui.page * PAGE + show.length} of ${rows.length}</span><button id="prev" ${ui.page ? '' : 'disabled'}>Previous</button><button id="next" ${ui.page < pages - 1 ? '' : 'disabled'}>Next</button></div>`
-  : `<div class="empty">${subs.length ? 'Nothing matches these filters.' : 'No submissions yet. Add the Fillout API key in Supabase, then press Sync now.'}</div>`}`;
+  : `<div class="empty">${subs.length ? 'Nothing matches these filters.' : 'No submissions yet.'}</div>`}`;
   if (keep) { const i = $('q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
 
@@ -143,11 +167,11 @@ async function record(id) {
   $('main').dataset.id = s.id;
 }
 function settings() {
-  $('main').innerHTML = `<h1>Fillout settings</h1><p class="mute">One podcast form per brand. Every active form is copied into the CRM daily at 9:00 am IST.</p>
-  <table><thead><tr><th>Brand</th><th>Form</th><th>Fillout form id</th><th>Submissions here</th><th>Last sync</th></tr></thead><tbody>
-  ${forms.map((f) => `<tr><td><b>${esc(f.brand)}</b></td><td>${esc(f.name)}</td><td>${esc(f.id)}</td><td>${subs.filter((s) => s.form_id === f.id).length}</td><td>${esc(when(f.last_synced_at))}</td></tr>`).join('')}</tbody></table>
-  <h2>Sync history</h2>${runs.length ? `<table><thead><tr><th>Started</th><th>Result</th></tr></thead><tbody>${runs.map((r) => `<tr><td class="d">${esc(when(r.started_at))}</td><td>${r.result ? esc(Object.entries(r.result).map(([k, v]) => `${k}: ${v}`).join(' · ')) : '<span class="mute">Running or failed</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No syncs yet.</div>'}
-  <p style="margin-top:20px"><button class="pri" id="sync">Sync now</button></p>
+  $('main').innerHTML = `<h1>Settings</h1><h2>Fillout forms</h2><p class="mute">One podcast form per brand. New forms arrive instantly; a full check also runs daily at 9:00 am IST.</p>
+  <table><thead><tr><th>Brand</th><th>Form</th><th>Fillout form id</th><th>Submissions here</th><th>Instant</th><th>Last full check</th></tr></thead><tbody>
+  ${forms.map((f) => `<tr><td><b>${esc(f.brand)}</b></td><td>${esc(f.name)}</td><td>${esc(f.id)}</td><td>${subs.filter((s) => s.form_id === f.id).length}</td><td>${f.webhook_id || !LIVE ? 'On' : '<span class="mute">Off</span>'}</td><td>${esc(when(f.last_synced_at))}</td></tr>`).join('')}</tbody></table>
+  <h2>Full check history</h2>${runs.length ? `<table><thead><tr><th>Started</th><th>Result</th></tr></thead><tbody>${runs.map((r) => `<tr><td class="d">${esc(when(r.started_at))}</td><td>${r.result ? esc(Object.entries(r.result).map(([k, v]) => `${k}: ${v}`).join(' · ')) : '<span class="mute">Running or failed</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No syncs yet.</div>'}
+  <p style="margin-top:20px"><button class="refresh" id="refresh">${ICON}Run a full check now</button></p>
   ${LIVE ? '<p><button id="logout">Sign out</button></p>' : '<p class="mute">Demo mode: sample data only.</p>'}`;
 }
 
@@ -155,7 +179,7 @@ function settings() {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button,tr[data-id]'); if (!t) return;
   if (t.matches('tr[data-id]')) { location.hash = 's-' + t.dataset.id; return; }
-  if (t.id === 'sync') return syncNow(t);
+  if (t.id === 'refresh') return refresh();
   if (t.dataset.brand !== undefined) { ui.brand = t.dataset.brand; ui.page = 0; return render(); }
   if (t.id === 'prev') { ui.page--; render(); scrollTo(0, 0); return; }
   if (t.id === 'next') { ui.page++; render(); scrollTo(0, 0); return; }
@@ -186,7 +210,7 @@ async function boot() {
   $('shell').hidden = false; $('main').innerHTML = '<p class="mute">Loading submissions…</p>';
   try { await loadAll(); } catch (e) { $('main').innerHTML = `<p class="err">Could not load: ${esc(e.message)}</p>`; return; }
   if (LIVE && !forms.length) $('main').innerHTML = '<p class="err">Signed in, but this account is not an admin yet.</p>';
-  else render();
+  else { render(); if (LIVE) listen(); }
 }
 boot();
 }
