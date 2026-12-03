@@ -19,7 +19,9 @@ const when = (t) => t ? new Date(t).toLocaleString(undefined, { month: 'short', 
 function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (e.style.display = 'none'), 3000); }
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('pcrm_' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('pcrm_' + k, JSON.stringify(v)); } catch {} } };
 
-let sb = null, forms = [], subs = [], runs = [], live = false, busy = false;
+let sb = null, forms = [], subs = [], runs = [], docs = [], live = false, busy = false;
+const DOCK = { sk_main: 'SK Sir main document', host: 'Host questions', guest: 'Guest questions' };
+const dui = { q: '', show: 'all', brand: '' };
 const ui = { brand: store.get('brand', 'CanadianSME'), type: 'podcast', form: '', status: '', q: '', page: 0, navOpen: store.get('navOpen', true) };
 // Find leads: saved filters
 const lf = Object.assign({ q: '', brands: [], types: [], industries: [], sizes: [], provinces: [], from: '', to: '', status: '', email: true, dedupe: true }, store.get('leads', {}));
@@ -52,6 +54,7 @@ async function loadAll() {
   }
   subs = all;
   const s = await sb.from('sync_runs').select('*').order('id', { ascending: false }).limit(10); runs = s.data || [];
+  const d = await sb.from('podcast_docs').select('id,submission_id,guest_name,company,brand,kind,url,source,updated_at'); docs = d.data || [];
 }
 async function getOne(id) {
   if (!LIVE) return subs.find((s) => s.id === id);
@@ -121,13 +124,14 @@ function demo() {
 }
 
 // ---------- views ----------
-function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; return [h === 'settings' || h === 'leads' ? h : 'list', null]; }
+function route() { const h = location.hash.slice(1); if (h.startsWith('s-')) return ['record', h.slice(2)]; if (h.startsWith('d-')) return ['doc', h.slice(2)]; return [['settings', 'leads', 'docs'].includes(h) ? h : 'list', null]; }
 
 function render() {
   const [v, id] = route();
   const nNew = (b) => subs.filter((s) => s.status === 'new' && (!b || s.brand === b)).length;
   const shown = BRANDS.filter((b) => forms.some((f) => f.brand === b && f.active) || subs.some((s) => s.brand === b));
   const onList = v === 'list';
+  $('nav3').innerHTML = `<a href="#docs" ${v === 'docs' || v === 'doc' ? 'aria-current="page"' : ''}>Podcast documents<span class="n2">${new Set(docs.map((d) => d.submission_id)).size}</span></a>`;
   $('navhead').setAttribute('aria-expanded', ui.navOpen);
   $('nav').hidden = !ui.navOpen;
   $('nav').innerHTML = shown.map((b) => { const n = nNew(b); return `<a href="#" data-nav="${esc(b)}" ${onList && ui.brand === b ? 'aria-current="page"' : ''}>${esc(b)}${n ? `<span class="n">${n}</span>` : ''}</a>`; }).join('')
@@ -137,6 +141,8 @@ function render() {
   const th = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   document.querySelectorAll('[data-theme-set]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.themeSet === th));
   if (v === 'leads') return leads();
+  if (v === 'docs') return docList();
+  if (v === 'doc') return docPage(id);
   if (v === 'settings') return settings();
   if (v === 'record') return record(id);
   list();
@@ -178,7 +184,7 @@ function list() {
     ${many ? `<select id="fm" aria-label="Form"><option value="">All ${typeForms.length} ${esc(TYPES[ui.type].toLowerCase())} forms</option>${typeForms.map((f) => `<option value="${esc(f.id)}" ${ui.form === f.id ? 'selected' : ''}>${esc(f.name)} (${f.n})</option>`).join('')}</select>` : ''}
     <select id="st" aria-label="Status"><option value="">All statuses</option>${Object.entries(STATUS).map(([k, n]) => `<option value="${k}" ${ui.status === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
   ${show.length ? `<div class="tbl"><table><thead><tr><th>Submitted</th><th>Business</th><th>${ui.type === 'podcast' ? 'Guests' : 'Person'}</th><th>Email</th><th>Phone</th><th>Province</th>${many && !ui.form ? '<th>Form</th>' : ''}${ui.brand ? '' : '<th>Brand</th>'}<th>Status</th></tr></thead><tbody>
-  ${show.map((s) => `<tr data-id="${esc(s.id)}" class="${s.status === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(s.business_name || '—')}</b></td><td>${people(s)}</td><td>${esc(s.email)}</td><td class="d">${esc(s.phone)}</td><td>${esc(s.province)}</td>${many && !ui.form ? `<td class="fn">${esc(formName(s.form_id))}</td>` : ''}${ui.brand ? '' : `<td>${esc(s.brand)}</td>`}<td><span class="pill ${esc(s.status)}">${esc(STATUS[s.status])}</span></td></tr>`).join('')}
+  ${show.map((s) => `<tr data-id="${esc(s.id)}" class="${s.status === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td>${s.status === 'new' ? '<i class="dot" aria-label="Unread"></i>' : ''}<b>${esc(s.business_name || '—')}</b></td><td>${people(s)}</td><td>${esc(s.email)}</td><td class="d">${esc(s.phone)}</td><td>${esc(s.province)}</td>${many && !ui.form ? `<td class="fn">${esc(formName(s.form_id))}</td>` : ''}${ui.brand ? '' : `<td>${esc(s.brand)}</td>`}<td><span class="pill ${esc(s.status)}">${esc(STATUS[s.status])}</span></td></tr>`).join('')}
   </tbody></table></div><div class="pager"><span class="mute">${ui.page * PAGE + 1}–${ui.page * PAGE + show.length} of ${rows.length.toLocaleString()}</span><button id="prev" ${ui.page ? '' : 'disabled'}>Previous</button><button id="next" ${ui.page < pages - 1 ? '' : 'disabled'}>Next</button></div>`
   : `<div class="empty">${inType.length ? 'Nothing matches these filters.' : 'No forms submitted here yet.'}</div>`}`;
   if (keep) { const i = $('q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
@@ -206,6 +212,7 @@ function leads() {
   const title = (s) => (s.guests?.[0]?.title || '');
   const allOn = show.length && show.every((s) => sel.has(s.id));
   const keep = document.activeElement?.id === 'lq';
+  const panelTop = document.querySelector('.fpanel')?.scrollTop || 0, pageTop = window.scrollY;
   $('main').innerHTML = `<div class="top"><h1>Find leads</h1><div class="topr"><span class="stats">${tagged.toLocaleString()} of ${subs.length.toLocaleString()} forms tagged by industry</span></div></div>
   <div class="leads"><aside class="fpanel">
     <h3>Search</h3><input id="lq" placeholder="Name, company, title, email" value="${esc(lf.q)}">
@@ -226,7 +233,8 @@ function leads() {
   ${show.map((s) => `<tr><td class="cb"><input type="checkbox" data-sel="${esc(s.id)}" aria-label="Select" ${sel.has(s.id) ? 'checked' : ''}></td><td><a href="#s-${esc(s.id)}"><b>${esc(s.business_name || '—')}</b></a></td><td>${esc(person(s))}${title(s) ? `<small>${esc(title(s))}</small>` : ''}</td><td>${esc(s.email)}</td><td>${s.industry ? `<span class="tagpill">${esc(s.industry)}</span>` : '<span class="mute">—</span>'}</td><td class="d">${esc(s.employee_band || s.employees || '')}</td><td>${esc(province(s.province))}</td><td><small>${esc(s.brand)} · ${esc(TYPES[s.category] || '')}</small></td><td class="d">${esc(day(s.submitted_at))}</td></tr>`).join('')}
   </tbody></table></div>${rows.length > show.length ? `<p class="mute" style="font-size:13px">Showing the first 500 here — the download includes all ${rows.length.toLocaleString()}.</p>` : ''}`
   : '<div class="empty">No leads match these filters.</div>'}</section></div>`;
-  if (keep) { const i = $('lq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  const p = document.querySelector('.fpanel'); if (p) p.scrollTop = panelTop; window.scrollTo(0, pageTop);
+  if (keep) { const i = $('lq'); i.focus({ preventScroll: true }); i.setSelectionRange(i.value.length, i.value.length); }
 }
 function csv(rows) {
   const cols = [['Business', (s) => s.business_name], ['Contact person', (s) => s.guests?.[0]?.name || s.founder_name], ['Title', (s) => s.guests?.[0]?.title], ['Email', (s) => s.email], ['Phone', (s) => s.phone],
@@ -241,6 +249,63 @@ function csv(rows) {
   toast(`Downloaded ${rows.length.toLocaleString()} leads`);
 }
 const saveLf = () => store.set('leads', lf);
+
+// ---------- Podcast documents ----------
+const docsFor = (sid) => docs.filter((d) => d.submission_id === sid);
+function docList() {
+  const q = dui.q.toLowerCase();
+  const pods = subs.filter((s) => s.category === 'podcast' && (!dui.brand || s.brand === dui.brand));
+  const rows = pods.filter((s) => { const n = docsFor(s.id).length; return (dui.show === 'all' || (dui.show === 'ready' ? n >= 3 : n < 3)) &&
+    (!q || [s.business_name, s.email, ...(s.guests || []).map((g) => g.name)].join(' ').toLowerCase().includes(q)); }).slice(0, 200);
+  const ready = pods.filter((s) => docsFor(s.id).length >= 3).length;
+  const keep = document.activeElement?.id === 'dq';
+  const tick = (s, k) => docsFor(s.id).some((d) => d.kind === k) ? '<span class="ok">✓</span>' : '<span class="mute">—</span>';
+  $('main').innerHTML = `<div class="top"><h1>Podcast documents</h1><span class="stats">${ready} with all 3 docs · ${pods.length.toLocaleString()} podcast leads</span></div>
+  <div class="tabrow"><div class="tabs">${[['all', 'All podcast leads'], ['needed', 'Docs needed'], ['ready', 'Docs ready']].map(([k, n]) => `<button data-dshow="${k}" aria-pressed="${dui.show === k}">${n}</button>`).join('')}</div></div>
+  <div class="bar"><input id="dq" placeholder="Search guest, company, email" value="${esc(dui.q)}" aria-label="Search">
+    <select id="dbrand" aria-label="Brand"><option value="">All brands</option>${BRANDS.filter((b) => subs.some((s) => s.brand === b && s.category === 'podcast')).map((b) => `<option ${dui.brand === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>
+  ${rows.length ? `<div class="tbl"><table><thead><tr><th>Submitted</th><th>Guest</th><th>Company</th><th>Brand</th><th>Host doc</th><th>Guest doc</th><th>SK Sir doc</th></tr></thead><tbody>
+  ${rows.map((s) => `<tr data-doc="${esc(s.id)}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc((s.guests || []).map((g) => g.name).join(', ') || s.founder_name || '')}</b></td><td>${esc(s.business_name)}</td><td>${esc(s.brand)}</td><td>${tick(s, 'host')}</td><td>${tick(s, 'guest')}</td><td>${tick(s, 'sk_main')}</td></tr>`).join('')}
+  </tbody></table></div>` : '<div class="empty">No podcast leads match.</div>'}`;
+  if (keep) { const i = $('dq'); i.focus({ preventScroll: true }); i.setSelectionRange(i.value.length, i.value.length); }
+}
+async function docPage(id) {
+  $('main').innerHTML = '<p class="mute">Loading…</p>';
+  let s, full = [];
+  try {
+    s = await getOne(id);
+    if (LIVE) { const r = await sb.from('podcast_docs').select('*').eq('submission_id', id); if (r.error) throw r.error; full = r.data; } else full = docs.filter((d) => d.submission_id === id);
+  } catch (e) { $('main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (!s) { $('main').innerHTML = '<a class="back" href="#docs">← Podcast documents</a><p>Not found.</p>'; return; }
+  const pick = (q) => (s.answers || []).find((a) => q.test(a.q))?.value;
+  const cur = dui.kind && full.some((d) => d.kind === dui.kind) ? dui.kind : (['sk_main', 'host', 'guest'].find((k) => full.some((d) => d.kind === k)) || 'sk_main');
+  const doc = full.find((d) => d.kind === cur);
+  const gs = (s.guests || []).map((g) => `${esc(g.name)}${g.title ? ` <span class="mute">· ${esc(g.title)}</span>` : ''}`).join('<br>') || esc(s.founder_name || '');
+  $('main').innerHTML = `<a class="back" href="#docs">← Podcast documents</a>
+  <div class="top"><div><h1>${esc((s.guests || [])[0]?.name || s.business_name)}</h1><p class="mute" style="margin:4px 0 0">${esc(s.business_name)} · ${esc(s.brand)} podcast · form ${esc(day(s.submitted_at))}</p></div></div>
+  <div class="rec"><div>
+    <div class="tabrow"><div class="tabs">${Object.entries(DOCK).map(([k, n]) => `<button data-dkind="${k}" aria-pressed="${cur === k}">${n}${full.some((d) => d.kind === k) ? '' : ' <span class="mute">(none)</span>'}</button>`).join('')}</div>
+      ${doc?.url ? `<span class="topr"><button id="copydoc">Copy text</button><a class="btnlink" href="${esc(safe(doc.url))}" target="_blank" rel="noopener">Open in Google Docs</a></span>` : ''}</div>
+    ${doc ? `<article class="card doc">${fmtDoc(doc.body || '')}</article>` : `<div class="empty">No ${esc(DOCK[cur].toLowerCase())} yet. Next step: Claude writes it from the form, in this same format.</div>`}
+  </div>
+  <div class="side-box"><div class="card"><h3>Lead</h3><dl><dt>Guests</dt><dd>${gs}</dd><dt>Company</dt><dd>${esc(s.business_name || '—')}</dd><dt>Email</dt><dd>${esc(s.email || '—')}</dd><dt>Phone</dt><dd>${esc(s.phone || '—')}</dd>
+    <dt>Website</dt><dd>${safe(s.website) ? `<a href="${esc(s.website)}" target="_blank" rel="noopener">${esc(s.website)}</a>` : esc(s.website || '—')}</dd><dt>Province</dt><dd>${esc(s.province || '—')}</dd></dl>
+    <p style="margin:12px 0 0"><a href="#s-${esc(s.id)}">Open the full form →</a></p></div>
+    ${pick(/3 main topics/i) ? `<div class="card"><h3>Topics they asked for</h3><p class="pre">${esc(pick(/3 main topics/i))}</p></div>` : ''}
+    ${pick(/prefer to avoid/i) ? `<div class="card"><h3>Avoid</h3><p class="pre">${esc(pick(/prefer to avoid/i))}</p></div>` : ''}</div></div>`;
+  $('main').dataset.doctext = doc?.body || '';
+}
+// Plain-text Google Doc → readable page: section lines become headings, "Label:" lines get bold labels
+function fmtDoc(t) {
+  return t.replace(/\r/g, '').split(/\n{2,}|\n(?=\S)/).map((p) => p.trim()).filter(Boolean).map((p) => {
+    if (/^_{5,}$/.test(p)) return '<hr>';
+    if (/^(Segment \d+|Intro|Warm Welcome|Outro|Closing|Title Suggestions|YouTube Thumbnail Text|Suggested Title\s*\d*|CanadianSME Small Business Podcast.*|Rapid Fire.*|Special Message.*)/i.test(p) && p.length < 110) return `<h4>${esc(p)}</h4>`;
+    const m = p.match(/^([A-Z][^:\n]{2,60}):\s*(.*)$/s);
+    if (m) return `<p><b>${esc(m[1])}:</b> ${esc(m[2])}</p>`;
+    if (/^[*•-]\s/.test(p)) return `<p class="li">${esc(p.replace(/^[*•-]\s+/, ''))}</p>`;
+    return `<p>${esc(p)}</p>`;
+  }).join('');
+}
 
 function fileLinks(v, img) {
   const arr = Array.isArray(v) ? v : v && typeof v === 'object' ? [v] : [];
@@ -259,6 +324,7 @@ async function record(id) {
   $('main').innerHTML = '<p class="mute">Loading…</p>';
   let s; try { s = await getOne(id); } catch (e) { $('main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   if (!s) { $('main').innerHTML = '<a class="back" href="#">← Back to the list</a><p>Not found.</p>'; return; }
+  if (s.status === 'new') { s.status = 'reviewed'; save(s.id, { status: 'reviewed' }).then(() => render()).catch(() => {}); }
   const gs = s.guests || [];
   $('main').innerHTML = `<a class="back" href="#">← Back to the list</a>
   <div class="top"><div><h1>${esc(s.business_name || 'Submission')}</h1><p class="mute">${esc(s.brand)} · ${esc(formName(s.form_id) || TYPES[s.category] || '')} · submitted ${esc(day(s.submitted_at))}</p></div></div>
@@ -302,6 +368,10 @@ document.addEventListener('click', (e) => {
   if (e.target.id === 'dlsel') return csv(leadRows().filter((s) => sel.has(s.id)));
   const nav = e.target.closest('[data-nav]');
   if (nav) { e.preventDefault(); ui.brand = nav.dataset.nav; ui.type = 'podcast'; ui.form = ''; ui.page = 0; store.set('brand', ui.brand); if (location.hash && location.hash !== '#') location.hash = ''; else render(); scrollTo(0, 0); return; }
+  const dr = e.target.closest('tr[data-doc]'); if (dr) { location.hash = 'd-' + dr.dataset.doc; return; }
+  const ds = e.target.closest('[data-dshow]'); if (ds) { dui.show = ds.dataset.dshow; return docList(); }
+  const dk = e.target.closest('[data-dkind]'); if (dk) { dui.kind = dk.dataset.dkind; return docPage(route()[1]); }
+  if (e.target.id === 'copydoc') { navigator.clipboard?.writeText($('main').dataset.doctext || '').then(() => toast('Copied'), () => toast('Copy failed')); return; }
   const t = e.target.closest('button,tr[data-id]'); if (!t) return;
   if (t.matches('tr[data-id]')) { location.hash = 's-' + t.dataset.id; return; }
   if (t.id === 'refresh') return refresh();
@@ -313,9 +383,10 @@ document.addEventListener('click', (e) => {
   if (t.id === 'saveNotes') { save(id, { notes: $('notes').value }).then(() => toast('Notes saved')).catch((er) => toast('Error: ' + er.message)); return; }
   if (t.id === 'logout') sb.auth.signOut().then(() => location.reload());
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'lq') { lf.q = e.target.value; saveLf(); return leads(); } if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
+document.addEventListener('input', (e) => { if (e.target.id === 'dq') { dui.q = e.target.value; return docList(); } if (e.target.id === 'lq') { lf.q = e.target.value; saveLf(); return leads(); } if (e.target.id === 'q') { ui.q = e.target.value; ui.page = 0; list(); } });
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.id === 'dbrand') { dui.brand = el.value; return docList(); }
   if (el.dataset.sel) { el.checked ? sel.add(el.dataset.sel) : sel.delete(el.dataset.sel); return leads(); }
   if (el.id === 'selall') { leadRows().slice(0, 500).forEach((s) => (el.checked ? sel.add(s.id) : sel.delete(s.id))); return leads(); }
   if (el.id === 'lfrom' || el.id === 'lto') { lf[el.id === 'lfrom' ? 'from' : 'to'] = el.value; saveLf(); return leads(); }
