@@ -22,24 +22,18 @@ Editing itself stays manual; everything around it is tracked and, step by step, 
 
 Episodes waiting 2+ days in one stage are flagged on the Overview.
 
-## What's here
+## Step 1 (live): Fillout → CRM
 
-- `app/` — the admin panel (plain HTML/JS, no build step). With `app/config.js` empty it runs in **demo mode** with sample data.
-- `supabase/migrations/0001_podcast_pipeline.sql` — tables, RLS (admins only for now), seed for CanadianSME.
-- `supabase/functions/fillout-sync/` — pulls new Fillout submissions per brand and creates episodes (1–4 guests).
+- Supabase project `podcast-pipeline` (ref `zuyqpbvfjrzgiqhngbpm`, Canada).
+- `supabase/migrations/0001_fillout_submissions.sql` — `forms` (one Fillout form per brand), `submissions`, `sync_runs`, `admins`; admin-only RLS.
+- `supabase/functions/fillout-sync` — copies every submission (full history on first run), keeps status/notes on re-sync. Runs daily 03:30 UTC = 9:00 IST (pg_cron) and from "Sync now".
+- `app/` — the CRM screen (plain HTML/JS). Empty `config.js` = demo mode.
 
-## Setup
+Forms: CanadianSME `vYKtcqmkiUus`, She & Success `qGSSGe3b5Cus`, Black Business `bJXfUQtDH3us`, AI Business `7N5DxhxiK3us`, Startup Growth `c6ZnSrrCwNus`.
 
-1. Create the Supabase project `podcast-pipeline` (sk@canadiansme.ca org).
-2. Run the migration (SQL editor or `supabase db push`).
-3. Authentication → Users → add the admin user, then:
-   `insert into public.admins (user_id) select id from auth.users where email = '<admin email>';`
-4. Edge Functions → Secrets → add `FILLOUT_API_KEY`. Deploy `fillout-sync`.
-5. In the panel: Settings → CanadianSME → paste the Fillout form id.
-6. Daily 9:00 IST sync: enable `pg_cron` + `pg_net`, schedule `30 3 * * *` (UTC) to POST the function URL with the service key from Vault.
-7. Put the project URL and publishable key in `app/config.js` and host `app/` (Netlify / Vercel / GitHub Pages).
-
-Never commit the service role key or the Fillout key.
+Setup still needed (done by the owner, never in git):
+1. Supabase → Edge Functions → Secrets → `FILLOUT_API_KEY`.
+2. Supabase → Authentication → Users → add the admin user; then add them to `public.admins`.
 
 ## Next
 

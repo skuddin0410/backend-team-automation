@@ -1,8 +1,7 @@
-// fillout-sync: pulls new Fillout podcast-form submissions for every active brand
-// and turns each one into an episode at stage "form_received".
-// Runs daily at 09:00 IST (03:30 UTC) via pg_cron, or from the admin panel's "Sync now".
-// Secrets needed (set in Supabase > Edge Functions > Secrets, never in git):
-//   FILLOUT_API_KEY
+// fillout-sync — copies Fillout podcast-form submissions into public.submissions.
+// First run copies the full history; later runs only fetch the last few days.
+// Triggered daily at 09:00 IST by pg_cron, and by "Sync now" in the admin panel.
+// Needs the secret FILLOUT_API_KEY (Supabase → Edge Functions → Secrets). Returns counts only.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -10,32 +9,42 @@ const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
-
 type Q = { id: string; name: string; type: string; value: unknown };
 type Sub = { submissionId: string; submissionTime: string; questions: Q[] };
+type Guest = { name: string; title: string; phone: string; bio: unknown; headshot: unknown };
 
-const str = (v: unknown) => (v == null ? "" : typeof v === "string" ? v.trim() : JSON.stringify(v));
-const pick = (qs: Q[], re: RegExp) => str(qs.find((q) => re.test(q.name))?.value);
+const text = (v: unknown) => (v == null ? "" : typeof v === "string" ? v.trim() : String(v));
+const clean = (n: string) => n.replace(/Note:.*$/s, "").trim();
 
-// Guests 1-4: looks for "Guest 2 name", "Second guest name" etc.; falls back to the main name field.
-function guestsFrom(qs: Q[]) {
-  const out: { position: number; name: string; email: string; job_title: string; linkedin: string }[] = [];
-  const ord = ["", "2|second", "3|third", "4|fourth"];
-  ord.forEach((o, i) => {
-    const pre = o ? `(${o})` : "";
-    const name = o
-      ? pick(qs, new RegExp(`(guest\\s*${pre}|${pre}\\s*guest).*name`, "i"))
-      : pick(qs, /^(full\s*)?name|guest.*name|your name/i);
-    if (!name) return;
-    out.push({
-      position: i + 1,
-      name,
-      email: o ? pick(qs, new RegExp(`${pre}.*email`, "i")) : pick(qs, /e-?mail/i),
-      job_title: o ? pick(qs, new RegExp(`${pre}.*(title|designation|role)`, "i")) : pick(qs, /title|designation|role/i),
-      linkedin: o ? pick(qs, new RegExp(`${pre}.*linkedin`, "i")) : pick(qs, /linkedin/i),
-    });
-  });
-  return out;
+// Reads the form in order. "Podcast Guest N: ..." starts guest N; the Title/Phone
+// questions that follow belong to that guest.
+function parse(qs: Q[]) {
+  const row: Record<string, string> = {};
+  const guests: Guest[] = [];
+  let g: Guest | null = null;
+  const answers = qs
+    .filter((q) => q.type !== "Captcha")
+    .map((q) => ({ q: clean(q.name), type: q.type, value: q.value ?? null }));
+  for (const q of qs) {
+    const n = clean(q.name), v = q.value;
+    const gm = n.match(/guest\s*(\d)\s*:?\s*(.*)$/i);
+    if (gm) {
+      const idx = +gm[1] - 1, part = gm[2].toLowerCase();
+      if (/name/.test(part) && text(v)) { g = guests[idx] = { name: text(v), title: "", phone: "", bio: null, headshot: null }; }
+      else if (guests[idx]) { g = guests[idx]; if (/bio/.test(part)) g.bio = v ?? null; if (/headshot|photo/.test(part)) g.headshot = v ?? null; }
+      continue;
+    }
+    if (/^designation|^title|job title/i.test(n) && g && !g.title) { g.title = text(v); continue; }
+    if (/^phone/i.test(n) && g && !g.phone && /\(\d\)/.test(n)) { g.phone = text(v); continue; }
+    if (/^business name|company name|organi[sz]ation name/i.test(n) && !row.business_name) row.business_name = text(v);
+    else if (/founder/i.test(n) && !row.founder_name) row.founder_name = text(v);
+    else if (/e-?mail/i.test(n) && !row.email) row.email = text(v);
+    else if (/^phone/i.test(n) && !row.phone) row.phone = text(v);
+    else if (/website/i.test(n) && !row.website) row.website = text(v);
+    else if (/province|state/i.test(n) && !row.province) row.province = text(v);
+    else if (/employees/i.test(n) && !row.employees) row.employees = text(v);
+  }
+  return { ...row, guests: guests.filter(Boolean), answers };
 }
 
 Deno.serve(async (req) => {
@@ -43,62 +52,47 @@ Deno.serve(async (req) => {
   const json = (b: unknown, s = 200) =>
     new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
   const apiKey = Deno.env.get("FILLOUT_API_KEY");
-  const db = createClient(url, service);
+  if (!apiKey) return json({ error: "FILLOUT_API_KEY secret is not set yet" }, 400);
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
-  // Caller must be an admin (panel) or the cron job (service key).
-  const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  if (token !== service) {
-    const { data: u } = await db.auth.getUser(token);
-    if (!u?.user) return json({ error: "not signed in" }, 401);
-    const { data: a } = await db.from("admins").select("user_id").eq("user_id", u.user.id).maybeSingle();
-    if (!a) return json({ error: "admins only" }, 403);
-  }
-  if (!apiKey) return json({ error: "FILLOUT_API_KEY secret is not set" }, 400);
-
-  const { data: brands, error } = await db.from("brands").select("id,name,fillout_form_id").eq("active", true);
+  const { data: run } = await db.from("sync_runs").insert({}).select("id").single();
+  const { data: forms, error } = await db.from("forms").select("*").eq("active", true);
   if (error) return json({ error: error.message }, 500);
 
-  const report: Record<string, number | string> = {};
-  for (const b of brands ?? []) {
-    if (!b.fillout_form_id) { report[b.name] = "no Fillout form id"; continue; }
-    const { data: last } = await db.from("fillout_submissions").select("received_at")
-      .eq("brand_id", b.id).order("received_at", { ascending: false }).limit(1).maybeSingle();
-    const after = last ? new Date(new Date(last.received_at).getTime() - 3 * 864e5).toISOString() : "";
-    let page = 0, added = 0, total = 1;
-    while (page * 150 < total) {
-      const qs = new URLSearchParams({ limit: "150", offset: String(page * 150), sort: "asc" });
-      if (after) qs.set("afterDate", after);
-      const r = await fetch(`https://api.fillout.com/v1/api/forms/${b.fillout_form_id}/submissions?${qs}`, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-      });
-      if (!r.ok) { report[b.name] = `Fillout error ${r.status}`; break; }
-      const body = await r.json() as { responses: Sub[]; totalResponses: number };
-      total = body.totalResponses ?? 0;
-      for (const s of body.responses ?? []) {
-        const { data: seen } = await db.from("fillout_submissions").select("id").eq("submission_id", s.submissionId).maybeSingle();
-        if (seen) continue;
-        const guests = guestsFrom(s.questions);
-        const company = pick(s.questions, /company|business|organi[sz]ation/i);
-        const { data: ep, error: e1 } = await db.from("episodes").insert({
-          brand_id: b.id, company, stage: "form_received",
-          title: guests.map((g) => g.name).join(", ") || company || "New guest",
-          fillout_submission_id: s.submissionId,
-        }).select("id").single();
-        if (e1) { report[b.name] = e1.message; continue; }
-        if (guests.length) await db.from("guests").insert(guests.map((g) => ({ ...g, episode_id: ep.id })));
-        await db.from("fillout_submissions").insert({
-          brand_id: b.id, submission_id: s.submissionId, payload: s, episode_id: ep.id,
-          received_at: s.submissionTime,
+  const result: Record<string, unknown> = {};
+  for (const f of forms ?? []) {
+    try {
+      const after = f.last_synced_at ? new Date(new Date(f.last_synced_at).getTime() - 2 * 864e5).toISOString() : "";
+      let offset = 0, total = 1, copied = 0;
+      const startedAt = new Date().toISOString();
+      while (offset < total) {
+        const qs = new URLSearchParams({ limit: "150", offset: String(offset), sort: "asc" });
+        if (after) qs.set("afterDate", after);
+        const r = await fetch(`https://api.fillout.com/v1/api/forms/${f.id}/submissions?${qs}`, {
+          headers: { Authorization: `Bearer ${apiKey}` },
         });
-        await db.from("activity").insert({ episode_id: ep.id, message: `Fillout form received (${b.name})` });
-        added++;
+        if (!r.ok) throw new Error(`Fillout ${r.status}: ${(await r.text()).slice(0, 200)}`);
+        const body = await r.json() as { responses: Sub[]; totalResponses: number };
+        total = body.totalResponses ?? 0;
+        const rows = (body.responses ?? []).map((s) => ({
+          id: s.submissionId, form_id: f.id, brand: f.brand, submitted_at: s.submissionTime,
+          synced_at: new Date().toISOString(), ...parse(s.questions ?? []),
+        }));
+        if (rows.length) {
+          const { error: e } = await db.from("submissions").upsert(rows, { onConflict: "id" });
+          if (e) throw new Error(e.message);
+        }
+        copied += rows.length;
+        offset += 150;
+        if (!rows.length) break;
       }
-      page++;
+      await db.from("forms").update({ last_synced_at: startedAt }).eq("id", f.id);
+      result[f.brand] = copied;
+    } catch (e) {
+      result[f.brand] = `error: ${(e as Error).message}`;
     }
-    if (!(b.name in report)) report[b.name] = added;
   }
-  return json({ ok: true, added: report });
+  if (run) await db.from("sync_runs").update({ finished_at: new Date().toISOString(), result }).eq("id", run.id);
+  return json({ ok: true, copied: result });
 });

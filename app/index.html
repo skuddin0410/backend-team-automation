@@ -1,28 +1,27 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Podcast Pipeline admin</title>
+<title>Podcast CRM</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head><body>
 <div id="login" hidden>
   <form id="loginForm" class="loginbox">
-    <h1>Podcast Pipeline</h1><p class="mute">Admin sign in</p>
+    <h1>Podcast CRM</h1><p class="mute">Admin sign in</p>
     <label>Email<input id="lEmail" type="email" autocomplete="username" required></label>
     <label>Password<input id="lPass" type="password" autocomplete="current-password" required></label>
-    <button class="pri" type="submit">Sign in</button><p id="lErr" class="err"></p>
+    <button class="pri" type="submit">Sign in</button>
+    <p id="lErr" class="err"></p>
   </form>
 </div>
-<div id="shell">
-  <nav id="side">
-    <div class="brand">Podcast Pipeline<small id="mode"></small></div>
-    <div id="nav"></div>
-  </nav>
-  <main id="main"><p class="mute">Loading…</p></main>
+<div id="shell" hidden>
+  <aside id="side">
+    <div class="logo">Podcast CRM<small id="mode"></small></div>
+    <nav id="nav"></nav>
+    <div class="soon"><p>Coming next</p><span>Docs</span><span>Recording</span><span>Editing</span><span>Publish</span></div>
+  </aside>
+  <main id="main"></main>
 </div>
-<div id="shade"></div>
-<aside id="drawer" aria-label="Episode"></aside>
-<div id="modal" hidden></div>
 <div id="toast" role="status"></div>
 <script src="config.js"></script>
 <script src="app.js"></script>
