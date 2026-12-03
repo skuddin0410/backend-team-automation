@@ -196,3 +196,24 @@ article.doc hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 @media(max-width:760px){#shell{grid-template-columns:1fr}#side{position:static;height:auto}#nav a{padding-left:10px}
  table thead{display:none}table tr{display:grid;padding:8px 0;border-bottom:1px solid var(--line)}table td{border:0;padding:2px 12px}dl{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){button.refresh.spin svg,.spin{animation:none}.navhead .chev{transition:none}button{transition:none}}
+
+/* ---------- team dashboards (sales / editors) ---------- */
+.demotag{display:inline-block;margin-left:8px;font:700 10px/1 Inter,sans-serif;letter-spacing:.06em;padding:3px 6px;border-radius:5px;background:#FEF3C7;color:#92400E;vertical-align:middle}
+:root[data-theme=dark] .demotag{background:#3A2A0C;color:#FFC867}
+.previewbar{border:1px solid var(--accent);background:var(--accentSoft)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:4px 0 18px}
+.kpi{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:14px 16px;border-radius:14px;min-height:0;background:var(--card);box-shadow:var(--shadow);text-align:left}
+.kpi b{font:800 26px/1.1 "Plus Jakarta Sans",Inter,sans-serif}.kpi span{font-size:13px;font-weight:600;color:var(--mute)}
+.kpi[aria-pressed=true]{background:var(--cta);color:var(--ctaInk)}.kpi[aria-pressed=true] span{color:rgba(255,255,255,.85)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.lead{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;padding:16px;border-radius:14px;background:var(--card);box-shadow:var(--shadow);font-weight:400;min-height:0}
+.lead:hover{border-color:var(--accent)}
+.lead .lhead b{font-size:15.5px}.lead .mute{font-size:13px}.small{font-size:12.5px;color:var(--ink2)}
+.warnline{color:var(--warn);font-weight:600}
+.warnbox{background:#FFF7E6;border:1px solid #F6D58E;color:#7A4B00}
+:root[data-theme=dark] .warnbox{background:#2E220B;border-color:#5A4316;color:#FFD48A}
+.teamforms{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin:14px 0 8px}
+.teamforms .card h3{margin-top:0}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+td.acts{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+body.teammode #side{gap:18px}
+@media (max-width:760px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}}
