@@ -17,11 +17,12 @@ window.TeamDash = (() => {
   // The whole podcast journey, the same for sales and admin. The first two steps happen in CSME Sales.
   const JOURNEY = [['converted', 'Converted'], ['form_sent', 'Form link sent'], ['new', 'Form filled'], ['docs_ready', 'Docs ready'],
     ['with_sales', 'Docs with sales'], ['guest_link_sent', 'Guest link sent'], ['client_approved', 'Guest OK'], ['scheduled', 'Booked'],
-    ['recorded', 'Recorded'], ['editing', 'Editing'], ['in_review', 'Admin check'], ['ready_for_client', 'Ready for client'],
+    ['recorded', 'Recorded'], ['editing', 'Editing started'], ['in_review', 'Sent for review'], ['ready_for_client', 'Approved for client'],
     ['to_publish', 'Client told'], ['published', 'Published']];
+  // a step is done once it has happened; the next one is "now" (same as the sales and editor screens)
   const stepper = (stage) => {
     const at = JOURNEY.findIndex(([k]) => k === stage);
-    return `<ol class="journey">${JOURNEY.map(([, n], i) => `<li class="${i < at || stage === 'published' ? 'done' : i === at ? 'now' : ''}"><span>${n}</span></li>`).join('')}</ol>`;
+    return `<ol class="journey">${JOURNEY.map(([, n], i) => `<li class="${i <= at ? 'done' : i === at + 1 ? 'now' : ''}"><span>${n}</span></li>`).join('')}</ol>`;
   };
   const daysAt = (r) => Math.floor((Date.now() - new Date(r.updated_at)) / 864e5);
   // steps where a salesperson must act, and how many days before it counts as late

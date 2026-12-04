@@ -41,7 +41,7 @@ window.SalesApp = (() => {
     ['client_approved', 'Guest OK'], ['scheduled', 'Booked'], ['recorded', 'Recorded'], ['editing', 'Editing started'], ['in_review', 'Sent for review'],
     ['ready_for_client', 'Approved for client'], ['to_publish', 'Client told'], ['published', 'Published']];
   const POD_TITLE = { new: 'Podcast form filled', docs_ready: 'Docs ready', with_sales: 'Docs sent to you', guest_link_sent: 'Guest link sent', client_approved: 'Guest said OK',
-    scheduled: 'Podcast booked', recorded: 'Podcast recorded', editing: 'Editing', in_review: 'Admin check', ready_for_client: 'Ready for client', to_publish: 'Client told', published: 'Published', declined: 'Client declined' };
+    scheduled: 'Podcast booked', recorded: 'Podcast recorded', editing: 'Editing started', in_review: 'Sent for review', ready_for_client: 'Approved for client', to_publish: 'Client told', published: 'Published', declined: 'Client declined' };
   const POD_NOW = { with_sales: 'Docs ready — send the guest link', guest_link_sent: 'Guest link sent', client_approved: 'Guest OK — book it', scheduled: 'Booked', recorded: 'Recorded',
     editing: 'Editing', in_review: 'Admin check', ready_for_client: 'Ready — tell the client', to_publish: 'Client told', published: 'Published', declined: 'Declined', new: 'Form filled', docs_ready: 'Docs ready' };
 
@@ -199,7 +199,7 @@ const TZ = 'America/Toronto';
     ready_for_client: ['You', 'share the YouTube unlisted link and tell the client it is ready'], to_publish: ['Admin', 'publishes it'],
     published: ['Done', 'published'], declined: ['—', 'the client declined'] };
   const ACTOR = { new: 'Guest', docs_ready: 'Automatic', with_sales: 'Automatic', guest_link_sent: 'You', client_approved: 'You', scheduled: 'You',
-    recorded: 'Studio', editing: 'Editor', in_review: 'Editor', ready_for_client: 'Admin', to_publish: 'You', published: 'Admin', declined: 'You' };
+    recorded: 'Studio / admin', editing: 'Editor', in_review: 'Editor', ready_for_client: 'Admin', to_publish: 'You', published: 'Admin', declined: 'You' };
   const outreach = (l) => realActs(l).filter((a) => !a.purpose || ['invite', 'followup', 'other'].includes(a.purpose)).slice().reverse();
   function outDates(l) {
     const o = outreach(l), sent = o.filter((a) => ['email', 'call'].includes(a.kind)), st = (l.acts || []).filter((a) => a.kind === 'status');
@@ -308,7 +308,7 @@ const TZ = 'America/Toronto';
       let extra = '';
       if (e.stage === 'with_sales') extra = `<div class="cs-doclinks">${docs.filter((d) => safe(d.url)).map((d) => `<a class="cs-btn sm" href="${esc(d.url)}" target="_blank" rel="noopener">${I('note')} ${d.kind === 'guest' ? 'Guest doc' : 'Host doc'}</a>`).join('')}</div>`;
       if (e.stage === 'ready_for_client') extra = `<div class="cs-doclinks">${safe(p.youtube_url) ? `<a class="cs-btn sm" href="${esc(p.youtube_url)}" target="_blank" rel="noopener">▶ YouTube (unlisted)</a>` : ''}${safe(p.social_url) ? `<a class="cs-btn sm" href="${esc(p.social_url)}" target="_blank" rel="noopener">Social post</a>` : ''}</div>`;
-      return `<div class="cs-it"><span class="dot pod">${I('mic')}</span><div><div class="t">${esc(POD_TITLE[e.stage] || 'Podcast update')}<span class="tg pod">Podcast</span><span class="actor">${esc(ACTOR[e.stage] || '')}</span></div>
+      return `<div class="cs-it"><span class="dot pod">${I('mic')}</span><div><div class="t">${esc(e.note === 'Editor assigned' ? 'Editor assigned' : /^Expected ready/.test(e.note) ? 'Ready date changed' : /^Admin asked/.test(e.note) ? 'Changes asked' : POD_TITLE[e.stage] || 'Podcast update')}<span class="tg pod">Podcast</span><span class="actor">${esc(ACTOR[e.stage] || '')}</span></div>
         <div class="s">${esc(e.note.replace(/\s*\(by [^)]*\)\s*$/, ''))}</div><div class="w">${esc(fmtDT(e.at))}</div>${extra}</div></div>`;
     }
     const a = it.a, fu = a.follow_up_at ? `<span class="cs-fu ${a.follow_up_done ? 'done' : 'open'}">${a.follow_up_done ? '✓ ' : ''}Follow-up: ${esc(fmtD(dateOnly(a.follow_up_at)))}${a.follow_up_done ? ' · done' : ''}</span>` : '';
