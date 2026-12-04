@@ -29,8 +29,9 @@ const ico = (k) => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="cur
 let eps = [], working = '';
 // The podcast journey, in order (team = who acts at that step)
 const STAGES = [
-  ['new', 'Form received', 'Docs team'], ['docs_ready', 'Docs ready', 'Docs team'], ['with_sales', 'With sales', 'Sales'], ['client_approved', 'Client approved', 'Sales'],
-  ['scheduled', 'Podcast confirmed', 'Studio'], ['recorded', 'Recorded', 'Studio'], ['editing', 'Editing', 'Editors'], ['in_review', 'In review', 'Admin'], ['published', 'Published', 'Done']];
+  ['new', 'Form received', 'Docs team'], ['docs_ready', 'Docs ready', 'Docs team'], ['with_sales', 'With sales', 'Sales'], ['guest_link_sent', 'Guest link sent', 'Sales'], ['client_approved', 'Guest OK', 'Sales'],
+  ['scheduled', 'Booked', 'Studio'], ['recorded', 'Recorded', 'Studio'], ['editing', 'Editing', 'Editors'], ['in_review', 'Admin check', 'Admin'],
+  ['ready_for_client', 'Ready for client', 'Sales'], ['to_publish', 'Client told', 'Admin'], ['published', 'Published', 'Done']];
 const STAGE = Object.fromEntries(STAGES.map(([k, n, t], i) => [k, { n, t, i }]));
 const SALES0 = ['Rubeena', 'Sagarika', 'Sadiya'];
 const EDITORS0 = ['Editor 1', 'Editor 2', 'Editor 3'];
@@ -301,6 +302,8 @@ const epOf = (sid) => epMap.get(sid);
 // Stage: the journey record if there is one; leads already done in Rubeena's sheet count as "Earlier"; else Form received
 // Leads already handled in Rubeena's sheet, or older than 3 weeks with no journey, count as "Earlier"
 function podStage(s) { const e = epOf(s.id); if (e) return e.stage; return flagOf(s.id)?.from_sheet || Date.now() - new Date(s.submitted_at) > 21 * 864e5 ? 'earlier' : 'new'; }
+// days a lead has sat on a step where someone must act (shown when 3 or more)
+const podLate = (e) => { if (!e?.updated_at || !['with_sales', 'guest_link_sent', 'client_approved', 'in_review', 'ready_for_client', 'to_publish'].includes(e.stage)) return 0; const d = Math.floor((Date.now() - new Date(e.updated_at)) / 864e5); return d >= 3 ? d : 0; };
 const stageName = (k) => k === 'earlier' ? 'Earlier' : k === 'declined' ? 'Client declined' : STAGE[k]?.n || k;
 const guestOf = (s) => (s.guests || []).map((g) => g.name).join(', ') || s.founder_name || s.business_name || '';
 const when2 = (t) => t ? new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -320,7 +323,7 @@ function podList() {
   <div class="bar"><input id="dq" placeholder="Search guest, company, email" value="${esc(dui.q)}" aria-label="Search">
     <select id="downer" aria-label="Follow-up by"><option value="">Everyone following up</option>${salesList().map((p) => `<option ${dui.owner === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}<option value="-" ${dui.owner === '-' ? 'selected' : ''}>Not assigned</option></select></div>
   ${rows.length ? `<div class="tbl"><table><thead><tr><th>Form</th><th>Guest</th><th>Company</th><th>Step</th><th>Follow-up by</th><th>Recording</th><th title="Raw · Host · Guest">Docs</th></tr></thead><tbody>
-  ${rows.map(({ s, st, e }) => `<tr data-pod="${esc(s.id)}" class="${st === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(guestOf(s))}</b>${demoTag(s)}</td><td>${esc(s.business_name)}</td><td><span class="spill s-${st}">${esc(stageName(st))}</span></td><td>${esc(e?.sales_owner || '')}</td><td class="d">${e?.recording_at ? `${esc(MODEL_MODES[e.mode] || '')}<small>${esc(when2(e.recording_at))}</small>` : ''}</td><td class="ticks">${ticks(s)}</td></tr>`).join('')}
+  ${rows.map(({ s, st, e }) => `<tr data-pod="${esc(s.id)}" class="${st === 'new' ? 'isnew' : ''}"><td class="d">${esc(day(s.submitted_at))}</td><td><b>${esc(guestOf(s))}</b>${demoTag(s)}</td><td>${esc(s.business_name)}</td><td><span class="spill s-${st}">${esc(stageName(st))}</span>${podLate(e) ? `<small class="warnline">${podLate(e)} days on this step</small>` : ''}</td><td>${esc(e?.sales_owner || '')}</td><td class="d">${e?.recording_at ? `${esc(MODEL_MODES[e.mode] || '')}<small>${esc(when2(e.recording_at))}</small>` : ''}</td><td class="ticks">${ticks(s)}</td></tr>`).join('')}
   </tbody></table></div>` : '<div class="empty">No podcast leads at this step.</div>'}`;
   if (keep) { const i = $('dq'); i.focus({ preventScroll: true }); i.setSelectionRange(i.value.length, i.value.length); }
 }
@@ -354,10 +357,15 @@ async function podPage(id) {
   const doc = pickDoc(cur), hasDocs = ['sk_main', 'host', 'guest'].every((k) => pickDoc(k));
   const form = (re) => (s.answers || []).find((a) => re.test(a.q))?.value;
   const step = STAGE[st]?.i ?? -1;
-  const stepper = `<ol class="journey">${STAGES.map(([k, n], i) => `<li class="${i < step || st === 'published' ? 'done' : i === step ? 'now' : ''}"><span>${n}</span></li>`).join('')}</ol>`;
+  const stepper = window.TeamDash && st !== 'earlier' && st !== 'declined' ? TeamDash.stepper(st)
+    : `<ol class="journey">${STAGES.map(([k, n], i) => `<li class="${i < step || st === 'published' ? 'done' : i === step ? 'now' : ''}"><span>${n}</span></li>`).join('')}</ol>`;
+  const atDays = e.updated_at ? Math.floor((Date.now() - new Date(e.updated_at)) / 864e5) : 0;
+  const stuck = ['with_sales', 'guest_link_sent', 'client_approved', 'ready_for_client', 'in_review', 'to_publish'].includes(st) && atDays >= 3
+    ? `<div class="note warnbox">This lead has been on “${esc(stageName(st))}” for <b>${atDays} days</b>.</div>` : '';
+  const etaTxt = e.editing_eta ? new Date(e.editing_eta + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
   const opts = (list, cur2) => list.map((x) => `<option ${x === cur2 ? 'selected' : ''}>${esc(x)}</option>`).join('');
   const dtLocal = (t) => t ? new Date(new Date(t).getTime() - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : '';
-  const salesSees = { new: 'Not with sales yet', docs_ready: 'Not with sales yet', with_sales: 'Guest document to send to the client', client_approved: 'Client approved — waiting for a date', scheduled: `Podcast confirmed · ${MODEL_MODES[e.mode] || ''} · ${when2(e.recording_at)}`, recorded: 'Recorded — editing yet to start', editing: 'Recorded — editing in progress', in_review: 'Edited — in final review', published: 'Published', declined: 'Client declined', earlier: 'Handled earlier in the sheet' }[st] || '';
+  const salesSees = { new: 'Not with sales yet', docs_ready: 'Not with sales yet', with_sales: 'Send the guest link to the guest', guest_link_sent: 'Guest link sent — waiting for their OK', client_approved: 'Guest said OK — book the podcast', scheduled: `Podcast booked · ${MODEL_MODES[e.mode] || ''} · ${when2(e.recording_at)}`, recorded: 'Recorded — editing starts soon', editing: `Editing${etaTxt ? ` — expected ready ${etaTxt}` : ''}`, in_review: 'Edited — admin is checking it', ready_for_client: 'Ready — tell the client (YouTube unlisted + social post)', to_publish: 'Client told — publishing soon', published: 'Published', declined: 'Client declined', earlier: 'Handled earlier in the sheet' }[st] || '';
   const working2 = working === s.id;
   let next = '';
   if (st === 'new' && e.auto) next = `<p>New form — Claude is writing the 3 documents automatically (within about 5 minutes), then the lead goes to the salesperson whose invitation thread is in info@.</p>
@@ -367,10 +375,10 @@ async function podPage(id) {
   else if (st === 'docs_ready') next = `<p>${e.auto ? 'Documents are ready. The salesperson is being looked up in info@ (every 5 minutes) — or choose one now.' : 'Documents are ready. Check them below, then send the guest to the person who follows up.'}</p>
     <div class="row2"><select id="owner" aria-label="Follow-up by">${opts(salesList(), e.sales_owner || salesList()[0])}</select><button class="pri" data-step="send">Send to sales</button></div>
     <button class="link" id="gen" ${working2 ? 'disabled' : ''}>${working2 ? 'Claude is rewriting…' : '↻ Write the documents again'}</button>`;
-  else if (st === 'with_sales') next = `<p><b>${esc(e.sales_owner || '')}</b> is following up with the client and sharing the guest document.</p>
-    <div class="row2"><button class="pri" data-step="approved">Client approved — ready for podcast</button><button data-step="declined">Client declined</button></div>
+  else if (st === 'with_sales' || st === 'guest_link_sent') next = `${stuck}<p><b>${esc(e.sales_owner || '')}</b> ${st === 'with_sales' ? 'has the documents and sends the guest link to the guest from their own email.' : 'sent the guest link and is waiting for the guest’s OK.'} Sales tick these steps on their dashboard; you can also mark them here.</p>
+    <div class="row2">${st === 'with_sales' ? '<button data-step="linksent">Guest link sent</button>' : ''}<button class="pri" data-step="approved">Guest said OK</button><button data-step="declined">Client declined</button></div>
     <div class="row2"><select id="owner" aria-label="Follow-up by">${opts(salesList(), e.sales_owner)}</select><button data-step="reassign">Change person</button></div>`;
-  else if (st === 'client_approved' || st === 'scheduled') next = `<p>${st === 'scheduled' ? 'Podcast confirmed. Change the details if needed, or add the recording once it is done.' : 'Client approved. Confirm how and when the podcast is recorded.'}</p>
+  else if (st === 'client_approved' || st === 'scheduled') next = `${st === 'client_approved' ? stuck : ''}<p>${st === 'scheduled' ? 'Podcast confirmed. Change the details if needed, or add the recording once it is done.' : 'Client approved. Confirm how and when the podcast is recorded.'}</p>
     <div class="seg">${Object.entries(MODEL_MODES).map(([k, n]) => `<label><input type="radio" name="mode" value="${k}" ${(e.mode || 'zoom') === k ? 'checked' : ''}> ${n}</label>`).join('')}</div>
     <label>Date and time<input type="datetime-local" id="recAt" value="${esc(dtLocal(e.recording_at))}"></label>
     <label id="zoomRow">Zoom link<input id="zoomLink" placeholder="https://zoom.us/j/…" value="${esc(e.zoom_link || '')}"></label>
@@ -378,12 +386,21 @@ async function podPage(id) {
     ${st === 'scheduled' && ['studio', 'in_person'].includes(e.mode) ? '<p class="mute">The studio team adds the recording link from their dashboard after the recording.</p>' : ''}
     ${st === 'scheduled' ? `<hr><label>Recording file (admins only)<input id="recUrl" placeholder="Drive or Zoom cloud link" value="${esc(e.recording_url || '')}"></label><button class="pri" data-step="recorded">Mark recorded</button>` : ''}`;
   else if (st === 'recorded') next = `<p>Recorded. ${e.recording_url ? `<a href="${esc(safe(e.recording_url))}" target="_blank" rel="noopener">Open recording</a> <span class="mute">(admins only)</span>` : ''}</p>
-    <div class="row2"><select id="editor" aria-label="Editor">${opts(editorList(), e.editor)}</select><button class="pri" data-step="editing">Start editing</button></div>`;
-  else if (st === 'editing') next = `<p><b>${esc(e.editor || 'Editor')}</b> is editing.${e.review_notes ? ` Changes asked: <i>${esc(e.review_notes)}</i>` : ''}</p>
-    <label>Edited episode link<input id="editUrl" placeholder="Drive / Frame.io link" value="${esc(e.edited_url || '')}"></label><button class="pri" data-step="review">Send for review</button>`;
-  else if (st === 'in_review') next = `<p>Check the edit${e.edited_url ? ` — <a href="${esc(safe(e.edited_url))}" target="_blank" rel="noopener">watch it</a>` : ''}.</p>
+    <div class="row2"><select id="editor" aria-label="Editor">${opts(editorList(), e.editor)}</select><input type="date" id="etaDate" aria-label="Expected ready date" title="Expected ready date"></div>
+    <button class="pri" data-step="editing">Start editing</button><p class="mute">The expected ready date is shown to the salesperson.</p>`;
+  else if (st === 'editing') next = `<p><b>${esc(e.editor || 'Editor')}</b> is editing${etaTxt ? ` — expected ready <b>${esc(etaTxt)}</b>${new Date(e.editing_eta + 'T23:59') < Date.now() ? ' <span class="warnline">(late)</span>' : ''}` : ''}.${e.review_notes ? ` Changes asked: <i>${esc(e.review_notes)}</i>` : ''}</p>
+    <label>Edited episode link<input id="editUrl" placeholder="Drive / Frame.io link" value="${esc(e.edited_url || '')}"></label><button class="pri" data-step="review">Send for review</button>
+    <hr><div class="row2"><input type="date" id="etaDate" aria-label="Expected ready date" value="${esc(e.editing_eta || '')}"><button data-step="eta">Change expected date</button></div>`;
+  else if (st === 'in_review') next = `${stuck}<p>Check the edit${e.edited_url ? ` — <a href="${esc(safe(e.edited_url))}" target="_blank" rel="noopener">watch it</a>` : ''}.</p>
     <label>Changes needed<textarea id="revNotes" rows="2" placeholder="Only if something must change"></textarea></label><button data-step="changes">Send back to editor</button>
-    <hr><label>Published link<input id="pubUrl" placeholder="YouTube / Spotify link" value="${esc(e.published_url || '')}"></label><button class="pri" data-step="publish">Approve and mark published</button>`;
+    <hr><p>If it is good, upload it to YouTube as <b>unlisted</b> and add the social post — both go to ${esc(e.sales_owner || 'the salesperson')} for the client.</p>
+    <label>YouTube unlisted link<input id="ytUrl" placeholder="https://youtu.be/…" value="${esc(e.youtube_url || '')}"></label>
+    <label>Social post link<input id="spUrl" placeholder="Canva / post link" value="${esc(e.social_url || '')}"></label>
+    <button class="pri" data-step="ready">Approve — send to sales for the client</button>`;
+  else if (st === 'ready_for_client' || st === 'to_publish') next = `${stuck}<p>${st === 'ready_for_client' ? `With <b>${esc(e.sales_owner || 'sales')}</b> to share with the client and tell them it is ready to publish.` : `<b>${esc(e.sales_owner || 'Sales')}</b> told the client. Publish it and add the public link.`}</p>
+    <p>${safe(e.youtube_url) ? `<a href="${esc(e.youtube_url)}" target="_blank" rel="noopener">YouTube (unlisted)</a>` : ''}${safe(e.social_url) ? ` · <a href="${esc(e.social_url)}" target="_blank" rel="noopener">Social post</a>` : ''}</p>
+    ${st === 'ready_for_client' ? '<button data-step="told">Mark: client told</button><hr>' : ''}
+    <label>Published link<input id="pubUrl" placeholder="YouTube / Spotify link" value="${esc(e.published_url || e.youtube_url || '')}"></label><button class="${st === 'to_publish' ? 'pri' : ''}" data-step="publish">Mark published</button>`;
   else if (st === 'published') next = `<p>Published${e.published_url ? ` — <a href="${esc(safe(e.published_url))}" target="_blank" rel="noopener">open episode</a>` : ''}. 🎉</p>`;
   else if (st === 'declined') next = `<p>The client declined.</p><button data-step="reopen">Reopen with sales</button>`;
 
@@ -417,7 +434,15 @@ async function podAction(kind) {
   try {
     if (kind === 'send') await logStep(s, { stage: 'with_sales', sales_owner: v('owner') }, `Sent to ${v('owner')} (sales)`);
     if (kind === 'reassign') await logStep(s, { sales_owner: v('owner') }, `Follow-up moved to ${v('owner')}`);
-    if (kind === 'approved') await logStep(s, { stage: 'client_approved' }, 'Client approved — ready for podcast');
+    if (kind === 'linksent') await logStep(s, { stage: 'guest_link_sent' }, 'Guest link sent to the guest (marked by admin)');
+    if (kind === 'approved') await logStep(s, { stage: 'client_approved' }, 'Guest said OK — ready to book the podcast (marked by admin)');
+    if (kind === 'told') await logStep(s, { stage: 'to_publish' }, 'Client told: the podcast is ready to publish (marked by admin)');
+    if (kind === 'eta') { if (!v('etaDate')) { toast('Pick the expected date'); return; } await logStep(s, { stage: 'editing', editing_eta: v('etaDate') }, `Expected ready date moved to ${new Date(v('etaDate') + 'T12:00').toDateString().slice(0, 10)}`); }
+    if (kind === 'ready') {
+      if (!/^https?:\/\//.test(v('ytUrl'))) { toast('Add the YouTube unlisted link'); return; }
+      await logStep(s, { stage: 'ready_for_client', youtube_url: v('ytUrl'), social_url: v('spUrl') || null, social_status: v('spUrl') ? 'ready' : undefined, review_notes: null },
+        'Approved by admin — YouTube unlisted link and social post ready for the client');
+    }
     if (kind === 'declined') await logStep(s, { stage: 'declined' }, 'Client declined');
     if (kind === 'reopen') await logStep(s, { stage: 'with_sales' }, 'Reopened with sales');
     if (kind === 'schedule') {
@@ -428,10 +453,13 @@ async function podAction(kind) {
         `${was === 'scheduled' ? 'Rescheduled' : 'Podcast confirmed'}: ${MODEL_MODES[mode]} · ${when2(new Date(at).toISOString())}`);
     }
     if (kind === 'recorded') { if (!v('recUrl')) { toast('Add the recording link'); return; } await logStep(s, { stage: 'recorded', recording_url: v('recUrl') }, 'Recorded — file added'); }
-    if (kind === 'editing') await logStep(s, { stage: 'editing', editor: v('editor') }, `Editing started by ${v('editor')}`);
+    if (kind === 'editing') {
+      if (!v('etaDate')) { toast('Pick the expected ready date'); return; }
+      await logStep(s, { stage: 'editing', editor: v('editor'), editing_eta: v('etaDate') }, `Editing started — expected ready ${new Date(v('etaDate') + 'T12:00').toDateString().slice(0, 10)} (by ${v('editor')})`);
+    }
     if (kind === 'review') { if (!v('editUrl')) { toast('Add the edited episode link'); return; } await logStep(s, { stage: 'in_review', edited_url: v('editUrl'), review_notes: null }, 'Edit uploaded — sent for review'); }
     if (kind === 'changes') { if (!v('revNotes')) { toast('Write what needs to change'); return; } await logStep(s, { stage: 'editing', review_notes: v('revNotes') }, `Changes asked: ${v('revNotes')}`); }
-    if (kind === 'publish') await logStep(s, { stage: 'published', published_url: v('pubUrl') || null }, 'Approved and published');
+    if (kind === 'publish') await logStep(s, { stage: 'published', published_url: v('pubUrl') || null }, 'Published');
     if (kind === 'social') await logStep(s, { social_status: v('social'), social_url: v('socialUrl') || null }, `Social posts: ${$('social').selectedOptions[0].text}`);
   } catch (er) { toast('Error: ' + er.message); }
   podPage(id);

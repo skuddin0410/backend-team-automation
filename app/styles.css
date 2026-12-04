@@ -219,3 +219,13 @@ body.teammode #side{gap:18px}
 @media (max-width:760px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.grid2{grid-template-columns:1fr}}
 .kpis.k2{grid-template-columns:repeat(2,minmax(0,1fr));max-width:620px}
 .autocard h3{margin:16px 0 4px}.autocard .chk{font-size:15px;color:var(--ink)}
+/* new journey steps */
+.spill.s-guest_link_sent{background:#FFF1DB;color:#9A5B00}
+.spill.s-ready_for_client{background:#FFE4F1;color:#BE185D}
+.spill.s-to_publish{background:#DCFCE7;color:#15803D}
+:root[data-theme=dark] .spill.s-guest_link_sent{background:#3A2A0C;color:#FFC867}
+:root[data-theme=dark] .spill.s-ready_for_client{background:#4A1430;color:#F9A8D4}
+:root[data-theme=dark] .spill.s-to_publish{background:#0D3320;color:#86EFAC}
+td small.warnline{display:block;font-size:11.5px;margin-top:3px}
+.doclinks{flex-wrap:wrap;gap:8px;margin:8px 0}
+ol.journey li{min-width:72px}

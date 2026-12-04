@@ -14,23 +14,39 @@ window.TeamDash = (() => {
   const demo = (r) => r.is_demo ? '<span class="demotag">DEMO</span>' : '';
   const toast = (t) => { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (e.style.display = 'none'), 3200); };
 
+  // The whole podcast journey, the same for sales and admin. The first two steps happen in CSME Sales.
+  const JOURNEY = [['converted', 'Converted'], ['form_sent', 'Form link sent'], ['new', 'Form filled'], ['docs_ready', 'Docs ready'],
+    ['with_sales', 'Docs with sales'], ['guest_link_sent', 'Guest link sent'], ['client_approved', 'Guest OK'], ['scheduled', 'Booked'],
+    ['recorded', 'Recorded'], ['editing', 'Editing'], ['in_review', 'Admin check'], ['ready_for_client', 'Ready for client'],
+    ['to_publish', 'Client told'], ['published', 'Published']];
+  const stepper = (stage) => {
+    const at = JOURNEY.findIndex(([k]) => k === stage);
+    return `<ol class="journey">${JOURNEY.map(([, n], i) => `<li class="${i < at || stage === 'published' ? 'done' : i === at ? 'now' : ''}"><span>${n}</span></li>`).join('')}</ol>`;
+  };
+  const daysAt = (r) => Math.floor((Date.now() - new Date(r.updated_at)) / 864e5);
+  // steps where a salesperson must act, and how many days before it counts as late
+  const SALES_WAIT = { with_sales: 1, guest_link_sent: 3, client_approved: 3, ready_for_client: 1 };
+  const late = (r) => st.role === 'sales' && SALES_WAIT[r.stage] != null && daysAt(r) >= SALES_WAIT[r.stage];
+  const etaLate = (r) => r.stage === 'editing' && r.editing_eta && new Date(r.editing_eta + 'T23:59') < Date.now();
+  const dayOnly = (d) => d ? new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
+
   const SALES_GROUPS = [
-    ['todo', 'To do', (r) => ['with_sales', 'client_approved'].includes(r.stage)],
-    ['confirmed', 'Confirmed', (r) => r.stage === 'scheduled'],
-    ['production', 'In production', (r) => ['recorded', 'editing', 'in_review'].includes(r.stage)],
+    ['todo', 'To do', (r) => ['with_sales', 'guest_link_sent', 'client_approved', 'ready_for_client'].includes(r.stage)],
+    ['confirmed', 'Booked', (r) => r.stage === 'scheduled'],
+    ['production', 'In production', (r) => ['recorded', 'editing', 'in_review', 'to_publish'].includes(r.stage)],
     ['done', 'Done', (r) => ['published', 'declined'].includes(r.stage)]];
   const EDIT_GROUPS = [
     ['todo', 'To start', (r) => r.stage === 'recorded'],
     ['editing', 'Editing', (r) => r.stage === 'editing'],
     ['review', 'In review', (r) => r.stage === 'in_review'],
-    ['done', 'Published', (r) => r.stage === 'published']];
+    ['done', 'Done', (r) => ['ready_for_client', 'to_publish', 'published'].includes(r.stage)]];
   const STUDIO_GROUPS = [
     ['todo', 'Upcoming', (r) => r.stage === 'scheduled'],
     ['done', 'Recorded', (r) => r.stage !== 'scheduled']];
   // what each step means for the salesperson (no recording links, no editor names)
-  const SALES_LABEL = { with_sales: 'Send the guest document to the client', client_approved: 'Client approved — confirm the date', scheduled: 'Podcast confirmed', recorded: 'Recorded — editing yet to start', editing: 'Recorded — editing in progress', in_review: 'Edited — in final review', published: 'Published', declined: 'Client declined' };
-  const EDIT_LABEL = { recorded: 'Ready to edit', editing: 'Editing', in_review: 'With admin for review', published: 'Published' };
-  const STUDIO_LABEL = { scheduled: 'Recording booked', recorded: 'Recorded — link added', editing: 'Recorded — in editing', in_review: 'Recorded — in editing', published: 'Published' };
+  const SALES_LABEL = { with_sales: 'Send the guest link to the guest', guest_link_sent: 'Guest link sent — waiting for their OK', client_approved: 'Guest said OK — book the podcast', scheduled: 'Podcast booked', recorded: 'Recorded — editing starts soon', editing: 'Editing', in_review: 'Edited — admin is checking it', ready_for_client: 'Ready — tell the client', to_publish: 'Client told — publishing soon', published: 'Published', declined: 'Client declined' };
+  const EDIT_LABEL = { recorded: 'Ready to edit', editing: 'Editing', in_review: 'With admin for review', ready_for_client: 'Approved', to_publish: 'Approved', published: 'Published' };
+  const STUDIO_LABEL = { scheduled: 'Recording booked', recorded: 'Recorded — link added', editing: 'Recorded — in editing', in_review: 'Recorded — in editing', ready_for_client: 'Recorded — edited', to_publish: 'Recorded — edited', published: 'Published' };
   const FN = { sales: ['sales_leads', 'sales_update'], editor: ['editor_jobs', 'editor_update'], studio: ['studio_jobs', 'studio_update'] };
   const TITLE = { sales: 'My podcast leads', editor: 'My editing', studio: 'Studio recordings' };
   const ROLE = { sales: 'Sales', editor: 'Editor', studio: 'Studio' };
@@ -67,7 +83,9 @@ window.TeamDash = (() => {
         <span class="lhead"><b>${esc(guestOf(r))}</b>${demo(r)}</span>
         <span class="mute">${esc(r.business_name || '')} · ${esc(r.brand)} podcast</span>
         <span class="spill s-${esc(r.stage)}">${esc(label[r.stage] || r.stage)}</span>
-        ${r.recording_at ? `<span class="small">${esc(MODES[r.mode] || '')} · ${esc(et(r.recording_at))}</span>` : ''}
+        ${r.stage === 'scheduled' && r.recording_at ? `<span class="small">${esc(MODES[r.mode] || '')} · ${esc(et(r.recording_at))}</span>` : ''}
+        ${r.stage === 'editing' && r.editing_eta ? `<span class="small ${etaLate(r) ? 'warnline' : ''}">Expected ready ${esc(dayOnly(r.editing_eta))}${etaLate(r) ? ' — late' : ''}</span>` : ''}
+        ${late(r) ? `<span class="small warnline">Waiting ${daysAt(r)} day${daysAt(r) === 1 ? '' : 's'} on this step</span>` : ''}
         ${st.role === 'editor' && r.stage === 'editing' && r.review_notes ? '<span class="small warnline">Changes asked by admin</span>' : ''}
         ${st.role === 'studio' && r.stage === 'scheduled' && new Date(r.recording_at) < Date.now() ? '<span class="small warnline">Recording time passed — add the link</span>' : ''}
         ${st.role === 'sales' && r.stage === 'with_sales' && !(r.docs || []).some((d) => d.kind === 'guest' && d.url) ? '<span class="small mute">Google Doc being created in info@…</span>' : ''}
@@ -81,11 +99,20 @@ window.TeamDash = (() => {
     const note = `<div class="card"><h3>Add a note</h3><textarea id="tNote" rows="2" placeholder="e.g. Client asked to move to next week"></textarea><button style="margin-top:6px" data-tact="note">Save note</button></div>`;
     let next = '', main = '', side = '';
     if (st.role === 'sales') {
-      const gdoc = (r.docs || []).find((d) => d.kind === 'guest');
+      const gdoc = (r.docs || []).find((d) => d.kind === 'guest'), hdoc = (r.docs || []).find((d) => d.kind === 'host');
       const dtLocal = (t) => t ? new Date(new Date(t).getTime() - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : '';
-      if (r.stage === 'with_sales') next = `<p>Share the guest document with the client in your email thread${gdoc?.url ? ` — <a href="${esc(safe(gdoc.url))}" target="_blank" rel="noopener"><b>open the info@ Google Doc</b></a>` : ' (the info@ Google Doc link appears here within a few minutes)'}, then record their answer here.</p>
-        <div class="row2"><button class="pri" data-tact="approved">Client approved</button><button data-tact="declined">Client declined</button></div>`;
-      else if (['client_approved', 'scheduled'].includes(r.stage)) next = `<p>${r.stage === 'scheduled' ? `Confirmed for <b>${esc(et(r.recording_at))}</b> (${esc(MODES[r.mode] || '')}). Change it here if the client moves it.` : 'The client said yes. Confirm how and when the podcast is recorded.'}</p>
+      const wait = late(r) ? `<div class="note warnbox">Waiting <b>${daysAt(r)} days</b> on this step — follow up with the client today.</div>` : '';
+      const links = `<div class="row2 doclinks">${gdoc?.url ? `<a class="btnlink" href="${esc(safe(gdoc.url))}" target="_blank" rel="noopener">Guest doc (info@)</a><button id="tCopyLink" data-link="${esc(safe(gdoc.url))}">Copy guest link</button>` : '<span class="mute">Guest doc link from info@ arrives here within 5 minutes…</span>'}${hdoc?.url ? `<a class="btnlink" href="${esc(safe(hdoc.url))}" target="_blank" rel="noopener">Host doc</a>` : ''}</div>`;
+      if (r.stage === 'with_sales') next = `${wait}<p>The documents are ready. Send the <b>guest link</b> to the guest from your own email thread, then tick it here.</p>${links}
+        <div class="row2"><button class="pri" data-tact="link_sent">I sent the guest link</button><button data-tact="declined">Client declined</button></div>`;
+      else if (r.stage === 'guest_link_sent') next = `${wait}<p>Guest link sent. When the guest says OK, mark it here — then book the podcast.</p>${links}
+        <div class="row2"><button class="pri" data-tact="approved">Guest said OK</button><button data-tact="declined">Client declined</button></div>`;
+      else if (r.stage === 'ready_for_client') next = `${wait}<p>The podcast is edited and approved. Share these with the client and tell them <b>“your podcast is ready to publish”</b>.</p>
+        <div class="row2 doclinks">${safe(r.youtube_url) ? `<a class="btnlink" href="${esc(r.youtube_url)}" target="_blank" rel="noopener">YouTube (unlisted)</a><button id="tCopyLink" data-link="${esc(r.youtube_url)}">Copy YouTube link</button>` : ''}${safe(r.social_url) ? `<a class="btnlink" href="${esc(r.social_url)}" target="_blank" rel="noopener">Social post</a>` : ''}</div>
+        <button class="pri" data-tact="told">I told the client</button>`;
+      else if (['recorded', 'editing', 'in_review', 'to_publish'].includes(r.stage)) next = `<p>${esc(SALES_LABEL[r.stage])}${r.stage === 'editing' && r.editing_eta ? ` — expected ready <b>${esc(dayOnly(r.editing_eta))}</b>${etaLate(r) ? ' <span class="warnline">(late — admin is following up)</span>' : ''}` : ''}.</p>
+        <p class="mute">Nothing to do now. You can tell the client where it stands; the next step shows up here.</p>`;
+      else if (['client_approved', 'scheduled'].includes(r.stage)) next = `${wait}<p>${r.stage === 'scheduled' ? `Booked for <b>${esc(et(r.recording_at))}</b> (${esc(MODES[r.mode] || '')}). Change it here if the client moves it.` : 'The guest said OK. Book how and when the podcast is recorded.'}</p>
         <div class="seg">${Object.entries(MODES).map(([k, n]) => `<label><input type="radio" name="tmode" value="${k}" ${(r.mode || 'zoom') === k ? 'checked' : ''}> ${n}</label>`).join('')}</div>
         <label>Date and time <span class="mute">(your local time — saved and shown in Eastern Time)</span><input type="datetime-local" id="tAt" value="${esc(dtLocal(r.recording_at))}"></label>
         <label id="tZoomRow">Zoom link<input id="tZoom" placeholder="https://zoom.us/j/…" value="${esc(r.zoom_link || '')}"></label>
@@ -103,9 +130,11 @@ window.TeamDash = (() => {
       main = '';
       side = `<div class="card"><h3>Guest</h3><dl><dt>Guests</dt><dd>${g}</dd><dt>Company</dt><dd>${esc(r.business_name || '—')}</dd><dt>Phone</dt><dd>${esc(r.phone || '—')}</dd><dt>Brand</dt><dd>${esc(r.brand)} podcast</dd><dt>Booked by</dt><dd>${esc(r.sales_owner || '—')}</dd><dt>When</dt><dd>${esc(et(r.recording_at))}</dd></dl></div>`;
     } else {
-      if (r.stage === 'recorded') next = `<p>The recording is ready. Start when you begin work so the admin can see it is moving.</p><button class="pri" data-tact="start">Start editing</button>`;
-      else if (r.stage === 'editing') next = `${r.review_notes ? `<div class="note warnbox"><b>Changes asked:</b> ${esc(r.review_notes)}</div>` : ''}<p>When the edit is ready, paste the link to the edited file (Drive) and send it for review.</p>
-        <label>Edited episode link<input id="tUrl" placeholder="https://drive.google.com/…" value="${esc(r.edited_url || '')}"></label><button class="pri" data-tact="submit">Send for review</button>`;
+      if (r.stage === 'recorded') next = `<p>The recording is ready. Start when you begin work and give the date it will be ready — the salesperson tells the client this date.</p>
+        <label>Expected ready date<input type="date" id="tEta"></label><button class="pri" data-tact="start">Start editing</button>`;
+      else if (r.stage === 'editing') next = `${r.review_notes ? `<div class="note warnbox"><b>Changes asked:</b> ${esc(r.review_notes)}</div>` : ''}${etaLate(r) ? '<div class="note warnbox">The expected date has passed — send it for review or set a new date.</div>' : ''}<p>When the edit is ready, paste the link to the edited file (Drive) and send it for review.</p>
+        <label>Edited episode link<input id="tUrl" placeholder="https://drive.google.com/…" value="${esc(r.edited_url || '')}"></label><button class="pri" data-tact="submit">Send for review</button>
+        <hr><label>Expected ready date<input type="date" id="tEta" value="${esc(r.editing_eta || '')}"></label><button data-tact="eta">Change date</button>`;
       else if (r.stage === 'in_review') next = `<p>Sent for review${r.edited_url ? ` — <a href="${esc(safe(r.edited_url))}" target="_blank" rel="noopener">your edit</a>` : ''}. If changes are needed it comes back to you with notes.</p>`;
       else next = `<p>Published${r.published_url ? ` — <a href="${esc(safe(r.published_url))}" target="_blank" rel="noopener">open the episode</a>` : ''}.</p>`;
       main = `<div class="card"><h3>Files</h3><dl><dt>Raw recording</dt><dd>${safe(r.recording_url) ? `<a href="${esc(r.recording_url)}" target="_blank" rel="noopener">Open recording</a>` : '—'}</dd><dt>Your edit</dt><dd>${safe(r.edited_url) ? `<a href="${esc(r.edited_url)}" target="_blank" rel="noopener">Open edit</a>` : '—'}</dd><dt>Recorded</dt><dd>${esc(et(r.recording_at) || '—')} ${r.mode ? '· ' + esc(MODES[r.mode] || '') : ''}</dd></dl></div>
@@ -115,6 +144,7 @@ window.TeamDash = (() => {
     }
     st.el.innerHTML = `${banner()}<a class="back" href="#" id="tBack">← ${TITLE[st.role]}</a>
     <div class="top"><div><h1>${esc(guestOf(r))} ${demo(r)}</h1><p class="mute" style="margin:4px 0 0">${esc(r.business_name || '')} · ${esc(r.brand)} podcast</p></div><span class="spill s-${esc(r.stage)}">${esc(labels()[r.stage] || r.stage)}</span></div>
+    ${st.role === 'sales' && r.stage !== 'declined' ? stepper(r.stage) : ''}
     <div class="rec"><div><div class="card nextstep"><h3>Your next step</h3>${next}</div>${main}</div>
     <div class="side-box">${side}${note}${ev}</div></div>`;
     const zr = $('tZoomRow'); if (zr) { const upd = () => (zr.hidden = (document.querySelector('input[name=tmode]:checked')?.value || 'zoom') !== 'zoom'); upd(); document.querySelectorAll('input[name=tmode]').forEach((x) => (x.onchange = upd)); }
@@ -134,12 +164,13 @@ window.TeamDash = (() => {
       args.p_link = args.p_mode === 'zoom' ? v('tZoom') : null;
     }
     if (kind === 'submit') { if (!safe(v('tUrl'))) return toast('Paste the link to the edited file'); args.p_url = v('tUrl'); }
+    if (kind === 'start' || kind === 'eta') { if (!v('tEta')) return toast('Pick the expected ready date'); args.p_eta = v('tEta'); }
     if (kind === 'recorded') { if (!safe(v('tUrl'))) return toast('Paste the link to the recording'); args.p_url = v('tUrl'); }
     if (st.as) args.p_as = st.as;
     btn.disabled = true;
     const { error } = await st.sb.rpc(FN[st.role][1], args);
     if (error) { btn.disabled = false; return toast('Could not save: ' + error.message); }
-    toast({ approved: 'Marked: client approved', declined: 'Marked: client declined', schedule: 'Podcast confirmed', note: 'Note saved', start: 'Editing started', submit: 'Sent for review', recorded: 'Recording link saved' }[kind] || 'Saved');
+    toast({ link_sent: 'Marked: guest link sent', approved: 'Marked: guest said OK', declined: 'Marked: client declined', schedule: 'Podcast booked', told: 'Marked: client told', note: 'Note saved', start: 'Editing started', eta: 'Date changed', submit: 'Sent for review', recorded: 'Recording link saved' }[kind] || 'Saved');
     await load(false); draw();
   }
 
@@ -171,6 +202,7 @@ window.TeamDash = (() => {
     },
     stop() { if (st?.timer) clearInterval(st.timer); st = null; },
     showing(name) { return st?.as === name && st.el.isConnected; },
+    JOURNEY, stepper,
     _click: onClick,
   };
 })();
