@@ -183,7 +183,10 @@ function render() {
     + `<a href="#leads" class="special" ${v === 'leads' ? 'aria-current="page"' : ''}>Find leads</a>`
     + `<a href="#" data-nav="" class="special" ${onList && !ui.brand ? 'aria-current="page"' : ''}>All forms${nNew() ? `<span class="n">${nNew()}</span>` : ''}</a>`;
   $('settingsLink').toggleAttribute('aria-current', v === 'settings');
-  if (v === 'as') { const m = team.find((t) => t.name === id); if (!m) { $('main').innerHTML = '<p class="err">No team member with that name.</p>'; return; } if (window.TeamDash.showing(m.name)) return; return window.TeamDash.mount($('main'), { sb, role: m.role, name: m.name, as: m.name }); }
+  if (v !== 'as') window.SalesApp?.close();
+  if (v === 'as') { const m = team.find((t) => t.name === id); if (!m) { $('main').innerHTML = '<p class="err">No team member with that name.</p>'; return; }
+    if (m.role === 'sales' && window.SalesApp) { if (window.SalesApp.showing(m.name)) return; return window.SalesApp.mount({ sb, name: m.name, email: m.email, as: m.name, onExit: () => { location.hash = 'settings'; } }); }
+    if (window.TeamDash.showing(m.name)) return; return window.TeamDash.mount($('main'), { sb, role: m.role, name: m.name, as: m.name }); }
   if (v === 'leads') return leads();
   if (v === 'podcast') return podList();
   if (v === 'email') return catList('email_interview');
@@ -668,6 +671,12 @@ async function boot() {
 // Sales / editor: same look, their own menu, only their own work
 function teamBoot(me) {
   TEAM = me;
+  // salespeople get the full sales CRM (same layout as CSME Sales)
+  if (me.role === 'sales' && window.SalesApp) {
+    $('shell').hidden = true;
+    sb.auth.getSession().then(({ data }) => window.SalesApp.mount({ sb, name: me.name, email: data?.session?.user?.email || '', onLogout: () => sb.auth.signOut().then(() => location.reload()) }));
+    return;
+  }
   document.body.classList.add('teammode');
   $('shell').hidden = false;
   $('mode').textContent = `${ROLE_NAME[me.role]} · ${me.name}`;
