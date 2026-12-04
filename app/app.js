@@ -128,6 +128,13 @@ function listen() {
     else { subs.unshift(row); toast(`New ${TYPES[r.category] || 'form'}: ${r.business_name || 'submission'} (${r.brand})`); }
     if (!['record', 'as'].includes(route()[0])) render();
   }).subscribe((st) => { live = st === 'SUBSCRIBED'; if (!['record', 'as'].includes(route()[0])) render(); });
+  // podcast steps change from the sales, studio and editor dashboards too — keep the admin view current
+  sb.channel('eps').on('postgres_changes', { event: '*', schema: 'public', table: 'podcast_episodes' }, (p) => {
+    const r = p.new; if (!r?.submission_id) return;
+    const cur = epMap.get(r.submission_id); if (cur) Object.assign(cur, r); else { eps.push(r); epMap.set(r.submission_id, r); }
+    const [v, id] = route();
+    if (v === 'podcast' || (v === 'pod' && id === r.submission_id && !document.activeElement?.matches('input,textarea,select'))) render();
+  }).subscribe();
 }
 
 // ---------- demo data (invented) ----------
@@ -348,8 +355,10 @@ async function podPage(id) {
   try {
     s = await getOne(id);
     if (LIVE) {
-      const [r1, r2] = await Promise.all([sb.from('podcast_docs').select('*').eq('submission_id', id).order('updated_at', { ascending: false }), sb.from('podcast_events').select('*').eq('submission_id', id).order('created_at', { ascending: false })]);
+      // always read the latest step: sales, studio and editors change it from their own dashboards
+      const [r1, r2, r3] = await Promise.all([sb.from('podcast_docs').select('*').eq('submission_id', id).order('updated_at', { ascending: false }), sb.from('podcast_events').select('*').eq('submission_id', id).order('created_at', { ascending: false }), sb.from('podcast_episodes').select('*').eq('submission_id', id).maybeSingle()]);
       if (r1.error) throw r1.error; full = r1.data; events = r2.data || [];
+      if (r3.data) { const cur = epMap.get(id); if (cur) Object.assign(cur, r3.data); else { eps.push(r3.data); epMap.set(id, r3.data); } }
     } else full = [];
   } catch (e) { $('main').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   if (!s) { $('main').innerHTML = '<a class="back" href="#podcast">← Podcast</a><p>Not found.</p>'; return; }
