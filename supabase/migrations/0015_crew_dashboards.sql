@@ -50,3 +50,17 @@ begin
       and e.stage in ('scheduled','recorded','editing','in_review','ready_for_client','to_publish','published')
       and e.recording_at > now() - interval '60 days'), '[]'::jsonb);
 end $$;
+
+-- admin "Assign editor" shows to sales without the editor's name
+create or replace function private.sales_note(p_stage text, p_note text)
+returns text language sql immutable set search_path = '' as $$
+  select case
+    when p_stage in ('recorded','editing','in_review') and p_note ilike 'Note:%' then null
+    when p_stage = 'recorded' and p_note ilike 'Assigned to%' then 'Editor assigned'
+    when p_stage = 'recorded' then 'Podcast recorded'
+    when p_stage = 'editing' and p_note ilike 'Changes asked%' then 'Admin asked the editor for small changes'
+    when p_stage = 'editing' and p_note ilike 'Expected ready%' then trim(regexp_replace(p_note, '\s*\(by [^)]*\)', ''))
+    when p_stage = 'editing' then 'Editing started' || coalesce(' ' || trim(substring(p_note from '— expected ready [^(]+')), '')
+    when p_stage = 'in_review' then 'Edit finished — admin is checking it'
+    else p_note end
+$$;

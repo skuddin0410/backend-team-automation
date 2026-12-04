@@ -390,8 +390,9 @@ async function podPage(id) {
     ${st === 'scheduled' && ['studio', 'in_person'].includes(e.mode) ? '<p class="mute">The studio team adds the recording link from their dashboard after the recording.</p>' : ''}
     ${st === 'scheduled' ? `<hr><label>Recording file (admins only)<input id="recUrl" placeholder="Drive or Zoom cloud link" value="${esc(e.recording_url || '')}"></label><button class="pri" data-step="recorded">Mark recorded</button>` : ''}`;
   else if (st === 'recorded') next = `<p>Recorded. ${e.recording_url ? `<a href="${esc(safe(e.recording_url))}" target="_blank" rel="noopener">Open recording</a> <span class="mute">(admins only)</span>` : ''}</p>
-    <div class="row2"><select id="editor" aria-label="Editor">${opts(editorList(), e.editor)}</select><input type="date" id="etaDate" aria-label="Expected ready date" title="Expected ready date"></div>
-    <button class="pri" data-step="editing">Start editing</button><p class="mute">The expected ready date is shown to the salesperson.</p>`;
+    ${e.editor ? `<p>Assigned to <b>${esc(e.editor)}</b> — waiting for them to start (they give the expected ready date on their dashboard).</p>` : '<p>Choose the editor. It appears on their dashboard under “To start”.</p>'}
+    <div class="row2"><select id="editor" aria-label="Editor">${opts(editorList(), e.editor)}</select><button class="pri" data-step="assign">${e.editor ? 'Change editor' : 'Assign editor'}</button></div>
+    <details style="margin-top:8px"><summary class="mute">Start editing for them</summary><div class="row2" style="margin-top:6px"><input type="date" id="etaDate" aria-label="Expected ready date" title="Expected ready date"><button data-step="editing">Start editing</button></div></details>`;
   else if (st === 'editing') next = `<p><b>${esc(e.editor || 'Editor')}</b> is editing${etaTxt ? ` — expected ready <b>${esc(etaTxt)}</b>${new Date(e.editing_eta + 'T23:59') < Date.now() ? ' <span class="warnline">(late)</span>' : ''}` : ''}.${e.review_notes ? ` Changes asked: <i>${esc(e.review_notes)}</i>` : ''}</p>
     <label>Edited episode link<input id="editUrl" placeholder="Drive / Frame.io link" value="${esc(e.edited_url || '')}"></label><button class="pri" data-step="review">Send for review</button>
     <hr><div class="row2"><input type="date" id="etaDate" aria-label="Expected ready date" value="${esc(e.editing_eta || '')}"><button data-step="eta">Change expected date</button></div>`;
@@ -457,6 +458,7 @@ async function podAction(kind) {
         `${was === 'scheduled' ? 'Rescheduled' : 'Podcast confirmed'}: ${MODEL_MODES[mode]} · ${when2(new Date(at).toISOString())}`);
     }
     if (kind === 'recorded') { if (!v('recUrl')) { toast('Add the recording link'); return; } await logStep(s, { stage: 'recorded', recording_url: v('recUrl') }, 'Recorded — file added'); }
+    if (kind === 'assign') await logStep(s, { stage: 'recorded', editor: v('editor') }, `Assigned to ${v('editor')} for editing`);
     if (kind === 'editing') {
       if (!v('etaDate')) { toast('Pick the expected ready date'); return; }
       await logStep(s, { stage: 'editing', editor: v('editor'), editing_eta: v('etaDate') }, `Editing started — expected ready ${new Date(v('etaDate') + 'T12:00').toDateString().slice(0, 10)} (by ${v('editor')})`);
