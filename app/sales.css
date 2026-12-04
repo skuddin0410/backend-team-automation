@@ -159,8 +159,8 @@
 /* podcast journey inside the timeline */
 .cs-pod{margin:0 0 14px;border:1px solid #E2D3FB;background:#FBF8FF;border-radius:10px;padding:12px 14px}
 .cs-pod h4{margin:0 0 10px;font-size:12px;font-weight:600;color:#5B21B6;display:flex;align-items:center;gap:6px}
-.cs-steps{display:flex;gap:3px;margin-bottom:12px;overflow-x:auto}
-.cs-steps li{list-style:none;flex:1 1 0;min-width:58px;font-size:9.5px;font-weight:600;color:#A493C4;text-align:center;padding-top:6px;border-top:3px solid #E6DDF6;line-height:1.2}
+.cs-steps{display:flex;gap:3px;margin-bottom:12px;overflow:hidden}
+.cs-steps li{list-style:none;flex:1 1 0;min-width:0;font-size:9.5px;font-weight:600;color:#A493C4;text-align:center;padding-top:6px;border-top:3px solid #E6DDF6;line-height:1.2}
 .cs-steps li.done{border-color:#16A34A;color:#334A61}
 .cs-steps li.now{border-color:#7C3AED;color:#7C3AED}
 .cs-steps{padding:0;margin-top:0}

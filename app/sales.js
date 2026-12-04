@@ -49,12 +49,14 @@ window.SalesApp = (() => {
   const D = (t) => t ? new Date(t) : null;
   const dateOnly = (d) => d ? new Date(d + 'T12:00') : null;
   const fmtD = (d) => d ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
-  const fmtDT = (t) => t ? new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-  const fmtDay = (t) => new Date(t).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+  // times are shown in Toronto time, like CSME Sales
+const TZ = 'America/Toronto';
+  const fmtDT = (t) => t ? new Date(t).toLocaleString('en-US', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  const fmtDay = (t) => new Date(t).toLocaleDateString('en-US', { timeZone: TZ, weekday: 'long', month: 'long', day: 'numeric' });
   const et = (t) => t ? new Date(t).toLocaleString('en-CA', { timeZone: 'America/Toronto', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' ET' : '';
   const today0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
   const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const dayKey = (t) => iso(new Date(t));
+  const dayKey = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: TZ });
   const daysFromToday = (d) => Math.round((dateOnly(d) - today0()) / 864e5);
   const ago = (t) => Math.floor((Date.now() - new Date(t)) / 864e5);
 
@@ -64,7 +66,7 @@ window.SalesApp = (() => {
   const leads = () => S.data?.leads || [];
   const lead = (id) => leads().find((l) => l.id === id);
   const realActs = (l) => (l.acts || []).filter((a) => ['call', 'email', 'meeting', 'response'].includes(a.kind));
-  const lastAct = (l) => (l.acts || [])[0]?.created_at || null;
+  const lastAct = (l) => [(l.acts || [])[0]?.created_at, (l.pod?.events || [])[0]?.at].filter(Boolean).sort().pop() || null;
   const formSent = (l) => (l.acts || []).some((a) => a.kind === 'podcast' && /form link sent/i.test(a.subject || ''));
   const isPod = (l) => !!l.pod || (l.status === 'converted' && (l.goal || '').startsWith('Podcast'));
   const podStep = (l) => l.pod ? (l.pod.stage === 'with_sales' ? 'docs_ready' : l.pod.stage) : formSent(l) ? 'form_sent' : 'converted';
