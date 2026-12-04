@@ -1,8 +1,15 @@
 /* Sales CRM — same look as CSME Sales (Geist, navy sidebar, light grey page, white cards). Everything is scoped to #csApp. */
 #csApp{position:fixed;inset:0;z-index:50;display:flex;background:#F5F7FA;color:#1A2D42;font:14px/1.45 Geist,GeistSans,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
 #csApp *{box-sizing:border-box}
-#csApp button,#csApp input,#csApp select,#csApp textarea{font:inherit;color:inherit}
-#csApp a{color:inherit;text-decoration:none}
+:where(#csApp) :where(button,input,select,textarea){font-family:inherit;color:inherit}
+/* undo the admin page's element styles inside the sales app */
+:where(#csApp) button{min-height:0;margin:0;font-weight:inherit;font-size:inherit;padding:0;border:0;background:none;border-radius:0;transition:none}
+:where(#csApp) button:hover{background:none}
+:where(#csApp) button[aria-pressed=true]{background:none;color:inherit}
+:where(#csApp) input,:where(#csApp) select,:where(#csApp) textarea{width:auto;font-size:12.5px;border-radius:6px}
+:where(#csApp) input:focus,:where(#csApp) select:focus,:where(#csApp) textarea:focus{box-shadow:none}
+:where(#csApp) input[type=radio],:where(#csApp) input[type=checkbox]{width:auto;padding:0;margin:0;accent-color:#0F2236}
+:where(#csApp) a{color:inherit;text-decoration:none}
 #csApp svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #csApp .mute{color:#8096AD}
 

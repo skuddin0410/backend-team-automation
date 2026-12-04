@@ -107,7 +107,7 @@ window.SalesApp = (() => {
         <div class="cs-user"><span><b>${esc(S.name)}</b><small>${esc(S.email || '')}</small></span>${S.as ? '' : `<button id="csOut" title="Sign out" aria-label="Sign out">${I('out')}</button>`}</div>
         <div class="cs-org"><span><b>CanadianSME</b><small>Business Network</small></span><span class="q">?</span></div>
       </div></aside>
-    <div class="cs-main">${S.as ? `<div class="cs-prev">Previewing <b>${esc(S.name)}</b>’s sales dashboard — exactly what she sees. Anything you click is saved as ${esc(S.name)}. <a id="csExit">← Back to admin</a></div>` : ''}
+    <div class="cs-main">${S.as ? `<div class="cs-prev">Previewing ${esc(S.name)}’s sales dashboard — exactly what she sees. Anything you click is saved as ${esc(S.name)}. <a id="csExit">← Back to admin</a></div>` : ''}
       <div class="cs-top" id="csTitle"></div><div class="cs-body" id="csBody"></div></div>
     <div class="cs-toast" id="csToast"></div><div id="csModal"></div>`;
   }
