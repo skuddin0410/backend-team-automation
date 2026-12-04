@@ -67,7 +67,7 @@ const TZ = 'America/Toronto';
   const lead = (id) => leads().find((l) => l.id === id);
   const realActs = (l) => (l.acts || []).filter((a) => ['call', 'email', 'meeting', 'response'].includes(a.kind));
   const lastAct = (l) => [(l.acts || [])[0]?.created_at, (l.pod?.events || [])[0]?.at].filter(Boolean).sort().pop() || null;
-  const formSent = (l) => (l.acts || []).some((a) => a.kind === 'podcast' && /form link sent/i.test(a.subject || ''));
+  const formSent = (l) => (l.acts || []).some((a) => a.purpose === 'form_link' || (a.kind === 'podcast' && /form link sent/i.test(a.subject || '')));
   const isPod = (l) => !!l.pod || (l.status === 'converted' && (l.goal || '').startsWith('Podcast'));
   const podStep = (l) => l.pod ? (l.pod.stage === 'with_sales' ? 'docs_ready' : l.pod.stage) : formSent(l) ? 'form_sent' : 'converted';
   // podcast steps that wait on the salesperson
@@ -106,7 +106,7 @@ const TZ = 'America/Toronto';
         <div class="sec">COMPLIANCE</div>${nav('black', 'ban', 'Blacklisted')}</nav>
       <div class="cs-foot">
         <label class="cs-work"><i style="background:${S.ui.work === 'Working' ? '#16A34A' : S.ui.work === 'On a break' ? '#F59E0B' : '#94A3B8'}"></i><select id="csWork" aria-label="Status">${['Working', 'On a break', 'In a meeting', 'Away'].map((w) => `<option ${S.ui.work === w ? 'selected' : ''}>${w}</option>`).join('')}</select></label>
-        <div class="cs-user"><span><b>${esc(S.name)}</b><small>${esc(S.email || '')}</small></span>${S.as ? '' : `<button id="csOut" title="Sign out" aria-label="Sign out">${I('out')}</button>`}</div>
+        <div class="cs-user"><span><b>${esc(S.name)}</b><small>${esc(S.email || '')}</small></span>${S.as ? '' : `<button id="csLogout" title="Sign out" aria-label="Sign out">${I('out')}</button>`}</div>
         <div class="cs-org"><span><b>CanadianSME</b><small>Business Network</small></span><span class="q">?</span></div>
       </div></aside>
     <div class="cs-main">${S.as ? `<div class="cs-prev">Previewing ${esc(S.name)}’s sales dashboard — exactly what she sees. Anything you click is saved as ${esc(S.name)}. <a id="csExit">← Back to admin</a></div>` : ''}
@@ -185,36 +185,104 @@ const TZ = 'America/Toronto';
   }
 
   // ---------- lead page ----------
-  function podBox(l) {
-    if (!isPod(l)) return '';
-    const p = l.pod, step = podStep(l), at = STEPS.findIndex(([k]) => k === step);
-    const steps = `<ol class="cs-steps">${STEPS.map(([, n], i) => `<li class="${i < at || step === 'published' ? 'done' : i === at ? 'now' : ''}">${n}</li>`).join('')}</ol>`;
+  // ---------- the lead's journey: outreach, then (after Converted) the podcast ----------
+  const RANK = { new: 0, attempted: 1, follow_up: 2, contacted: 3, qualified: 4, converted: 5, lost: -1 };
+  const OUT_STEPS = [['new', 'New'], ['emailed', 'First email'], ['followed', 'Follow-up'], ['replied', 'Replied'], ['qualified', 'Qualified'], ['converted', 'Converted']];
+  const POD_STEPS = STEPS.slice(1);
+  // who has the ball at each podcast step
+  const NOW_WITH = {
+    converted: ['You', 'send the podcast form link'], form_sent: ['Guest', 'fills the podcast form — documents are made automatically within 5 minutes'],
+    new: ['Automatic', 'writing the host and guest documents'], docs_ready: ['You', 'send the guest link'], with_sales: ['You', 'send the guest link'],
+    guest_link_sent: ['Guest', 'reviews the questions and says OK — you follow up'], client_approved: ['You', 'book the date and how it is recorded'],
+    scheduled: ['Studio / host', 'record it on the booked date'], recorded: ['Admin → editor', 'an editor is assigned and starts editing'],
+    editing: ['Editor', 'editing — expected ready date below'], in_review: ['Admin', 'checks the edit (usually 1–2 days)'],
+    ready_for_client: ['You', 'share the YouTube unlisted link and tell the client it is ready'], to_publish: ['Admin', 'publishes it'],
+    published: ['Done', 'published'], declined: ['—', 'the client declined'] };
+  const ACTOR = { new: 'Guest', docs_ready: 'Automatic', with_sales: 'Automatic', guest_link_sent: 'You', client_approved: 'You', scheduled: 'You',
+    recorded: 'Studio', editing: 'Editor', in_review: 'Editor', ready_for_client: 'Admin', to_publish: 'You', published: 'Admin', declined: 'You' };
+  const outreach = (l) => realActs(l).filter((a) => !a.purpose || ['invite', 'followup', 'other'].includes(a.purpose)).slice().reverse();
+  function outDates(l) {
+    const o = outreach(l), sent = o.filter((a) => ['email', 'call'].includes(a.kind)), st = (l.acts || []).filter((a) => a.kind === 'status');
+    const reply = o.find((a) => a.kind === 'response' || a.kind === 'meeting' || ['Reached — spoke with them', 'Meeting booked'].includes(a.outcome));
+    const to = (s) => st.slice().reverse().find((a) => (a.outcome || '').endsWith('→ ' + s))?.created_at;
+    return { emailed: sent[0]?.created_at, followed: sent[1]?.created_at, replied: reply?.created_at, qualified: to('Qualified') || o.find((a) => a.outcome === 'Meeting held')?.created_at, converted: to('Converted') };
+  }
+  function podDates(l) {
+    const d = {}; const f = (l.acts || []).slice().reverse().find((a) => a.purpose === 'form_link' || (a.kind === 'podcast' && /form link/i.test(a.subject || ''))); if (f) d.form_sent = f.created_at;
+    (l.pod?.events || []).slice().reverse().forEach((e) => { const k = e.stage === 'with_sales' ? 'docs_ready' : e.stage; if (!d[k]) d[k] = e.at; });
+    return d;
+  }
+  const shortD = (t) => t ? new Date(t).toLocaleDateString('en-US', { timeZone: TZ, month: 'short', day: 'numeric' }) : '';
+  function bar(label, steps, doneIdx, nowIdx, dates, off) {
+    return `<div class="cs-lane${off ? ' off' : ''}"><span class="cs-lanel">${label}</span><ol class="cs-steps">${steps.map(([k, n], i) =>
+      `<li class="${i <= doneIdx ? 'done' : i === nowIdx ? 'now' : ''}"><span>${n}</span><small>${i <= doneIdx && dates[k] ? shortD(dates[k]) : i === nowIdx ? 'now' : ''}</small></li>`).join('')}</ol></div>`;
+  }
+  function journeyBox(l) {
+    const r = RANK[l.status], od = outDates(l), lost = l.status === 'lost';
+    // outreach: steps reached by status or by logged activity
+    const reached = OUT_STEPS.map(([k], i) => i === 0 || !!od[k] || (k === 'emailed' && r >= 1) || (k === 'followed' && r >= 2 && r !== 3 && od.followed) || (k === 'replied' && r >= 3) || (k === 'qualified' && r >= 4) || (k === 'converted' && r >= 5));
+    let oDone = 0; reached.forEach((v, i) => { if (v) oDone = i; });
+    const oNow = l.status === 'converted' ? -1 : Math.min(oDone + 1, OUT_STEPS.length - 1);
+    const pod = isPod(l), step = podStep(l), pAt = POD_STEPS.findIndex(([k]) => k === step);
+    const pd = podDates(l);
+    const pDone = step === 'converted' ? -1 : step === 'published' ? POD_STEPS.length - 1 : pAt - 1;
+    const pNow = step === 'converted' ? 0 : step === 'published' ? -1 : pAt;
+    const bars = bar('Outreach', OUT_STEPS, lost ? oDone : (l.status === 'converted' ? OUT_STEPS.length - 1 : oDone), lost ? -1 : oNow, od)
+      + (pod || l.status === 'converted' ? bar('Podcast', POD_STEPS, pDone, pNow, pd) : bar('Podcast', POD_STEPS, -1, -1, {}, true));
+    return `<div class="cs-pod">${bars}<div class="cs-next">${nextStep(l)}</div></div>`;
+  }
+  const B = (attrs, ic, txt, cls = '') => `<button class="cs-btn ${cls}" ${attrs}>${ic ? I(ic) : ''} ${txt}</button>`;
+  function nextStep(l) {
+    const due = l.follow_up_at ? daysFromToday(l.follow_up_at) : null;
+    const dueTxt = due == null ? '' : due < 0 ? `<div class="warn">Follow-up was due <b>${fmtD(dateOnly(l.follow_up_at))}</b> — ${-due} day${due === -1 ? '' : 's'} overdue.</div>` : due === 0 ? '<div class="warn" style="background:#FFF7E6;border-color:#F5DDAE;color:#8A5300">Follow-up is due <b>today</b>.</div>' : `<p class="mute" style="font-size:11.5px">Next follow-up: ${fmtD(dateOnly(l.follow_up_at))} (in ${due} day${due === 1 ? '' : 's'}).</p>`;
+    const head = (t, who = 'You') => `<div class="lb">NEXT STEP <span class="who">Now with: ${esc(who)}</span></div><p><b>${t}</b></p>`;
+    const no = B('data-lg="response:Not interested"', '', 'Not interested');
+    if (l.status === 'new') return `${head('Send the first invite email')}<p>Email the podcast guest invite (or call). Logging it moves the lead to <b>Attempted</b>.</p>
+      <div class="row">${B('data-lg="email:invite"', 'mail', 'Log invite email', 'dark')}${B('data-lg="call"', 'phone', 'Log a call')}</div>`;
+    if (l.status === 'attempted' || l.status === 'follow_up') return `${head(l.status === 'follow_up' ? 'Follow up — they asked to talk later' : 'No reply yet — follow up')}${dueTxt}
+      <p>Send a follow-up or call. When they answer, log their reply — it moves the lead on.</p>
+      <div class="row">${B('data-lg="email:followup"', 'mail', 'Log follow-up email', 'dark')}${B('data-lg="call"', 'phone', 'Log a call')}${B('data-lg="response"', 'msg', 'They replied')}${no}</div>`;
+    if (l.status === 'contacted') return `${head('They replied — move them forward')}${dueTxt}
+      <p>Book a short call if they need details, or log their yes.</p>
+      <div class="row">${B('data-lg="response:Said yes — let\'s do it"', 'check', 'They said yes', 'green')}${B('data-lg="meeting"', 'cal', 'Book a meeting', 'dark')}${B('data-st="qualified"', '', 'Mark Qualified')}${B('data-lg="email:followup"', 'mail', 'Follow-up email')}${no}</div>`;
+    if (l.status === 'qualified') return `${head('Interested — get a clear yes')}${dueTxt}
+      <div class="row">${B('data-lg="response:Said yes — let\'s do it"', 'check', 'They said yes — convert', 'green')}${B('data-lg="meeting"', 'cal', 'Log a meeting')}${B('data-lg="email:followup"', 'mail', 'Follow-up email')}${no}</div>`;
+    if (l.status === 'lost') return `${head('Lost', '—')}<p>No further action. If they come back, reopen the lead.</p><div class="row">${B('data-st="follow_up"', 'refresh', 'Reopen as Follow Up')}</div>`;
+    if (!isPod(l)) return `${head(`Converted — ${esc(l.goal || 'no goal set')}`)}<p>Set the goal to <b>Podcast / Interview Guest</b> (Lead Info, top right) to start the podcast steps.</p>`;
+    return podNext(l);
+  }
+  function podNext(l) {
+    const p = l.pod, step = podStep(l), [who, what] = NOW_WITH[p?.stage || step] || ['You', ''];
+    const head = (t) => `<div class="lb">NEXT STEP <span class="who">Now with: ${esc(who)}</span></div><p><b>${t}</b> <span class="mute">— ${esc(what)}</span></p>`;
     const docs = (p?.docs || []), g = docs.find((d) => d.kind === 'guest'), h = docs.find((d) => d.kind === 'host');
     const links = `<div class="cs-doclinks">${safe(g?.url) ? `<a class="cs-btn sm" href="${esc(g.url)}" target="_blank" rel="noopener">${I('note')} Guest doc</a><button class="cs-btn sm" data-copy="${esc(g.url)}">${I('copy')} Copy guest link</button>` : '<span class="mute" style="font-size:11.5px">Guest doc link from info@ arrives here within 5 minutes…</span>'}${safe(h?.url) ? `<a class="cs-btn sm" href="${esc(h.url)}" target="_blank" rel="noopener">${I('note')} Host doc</a>` : ''}</div>`;
     const wait = (days, lim) => days >= lim ? `<div class="warn">Waiting <b>${days} days</b> on this step — follow up with the client today.</div>` : '';
     const dtLocal = (t) => t ? new Date(new Date(t).getTime() - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16) : '';
-    let next = '';
-    if (!p && !formSent(l)) next = `<p>Converted for the podcast. Send the guest the <b>podcast form link</b> from your email, then tick it here.</p><div class="row"><button class="cs-btn dark" data-pod="form_sent">${I('check')} I sent the form link</button></div>`;
-    else if (!p) { const s = (l.acts || []).find((a) => a.kind === 'podcast'); const d = s ? ago(s.created_at) : 0;
-      next = `${wait(d, 5)}<p>Form link sent${s ? ` ${d === 0 ? 'today' : d + ' days ago'}` : ''}. Waiting for the guest to fill the podcast form — the documents are made automatically within 5 minutes of it.</p>`; }
-    else if (p.stage === 'with_sales' || p.stage === 'docs_ready' || p.stage === 'new') next = `${wait(ago(p.updated_at), 1)}<p>The host and guest documents are ready. Send the <b>guest link</b> to the guest from your own email thread, then tick it here.</p>${links}
-      <div class="row" style="margin-top:8px"><button class="cs-btn dark" data-pod="link_sent">${I('check')} I sent the guest link</button><button class="cs-btn" data-pod="declined">Client declined</button></div>`;
-    else if (p.stage === 'guest_link_sent') next = `${wait(ago(p.updated_at), 3)}<p>Guest link sent. When the guest says OK, tick it — then book the podcast.</p>${links}
-      <div class="row" style="margin-top:8px"><button class="cs-btn dark" data-pod="approved">${I('check')} Guest said OK</button><button class="cs-btn" data-pod="declined">Client declined</button></div>`;
-    else if (p.stage === 'client_approved' || p.stage === 'scheduled') next = `${p.stage === 'client_approved' ? wait(ago(p.updated_at), 3) : ''}<p>${p.stage === 'scheduled' ? `Booked for <b>${esc(et(p.recording_at))}</b> (${esc(MODES[p.mode] || '')}). Change it if the guest moves it.` : 'The guest said OK. Book how and when it is recorded.'}</p>
+    if (!p && !formSent(l)) return `${head('Send the podcast form link')}<p>They said yes. Email them the <b>podcast form link</b> — when they fill it, the documents are made for you.</p>
+      <div class="row">${B('data-lg="email:form_link"', 'mail', 'Log the form-link email', 'dark')}${B('data-pod="form_sent"', 'check', 'I sent the form link')}</div>`;
+    if (!p) { const s = (l.acts || []).find((a) => a.purpose === 'form_link'); const d = s ? ago(s.created_at) : 0;
+      return `${head('Waiting for the podcast form')}${wait(d, 5)}<p>Form link sent ${s ? (d === 0 ? 'today' : d + ' days ago') : ''}. Remind them if it takes long.</p><div class="row">${B('data-lg="email:followup"', 'mail', 'Log a reminder email')}${B('data-lg="call"', 'phone', 'Log a call')}</div>`; }
+    if (['with_sales', 'docs_ready', 'new'].includes(p.stage)) return `${head('Send the guest link')}${wait(ago(p.updated_at), 1)}<p>Send the <b>guest questions link</b> to the guest from your own email thread, then tick it here.</p>${links}
+      <div class="row" style="margin-top:8px">${B('data-pod="link_sent"', 'check', 'I sent the guest link', 'dark')}${B('data-lg="email:guest_link"', 'mail', 'Log the email')}${B('data-pod="declined"', '', 'Client declined')}</div>`;
+    if (p.stage === 'guest_link_sent') return `${head('Get the guest’s OK')}${wait(ago(p.updated_at), 3)}<p>When the guest says OK to the questions, tick it — then book the podcast.</p>${links}
+      <div class="row" style="margin-top:8px">${B('data-pod="approved"', 'check', 'Guest said OK', 'dark')}${B('data-lg="email:followup"', 'mail', 'Log a reminder')}${B('data-pod="declined"', '', 'Client declined')}</div>`;
+    if (p.stage === 'client_approved' || p.stage === 'scheduled') return `${head(p.stage === 'scheduled' ? 'Booked — recording coming up' : 'Book the podcast')}${p.stage === 'client_approved' ? wait(ago(p.updated_at), 3) : ''}
+      <p>${p.stage === 'scheduled' ? `Booked for <b>${esc(et(p.recording_at))}</b> (${esc(MODES[p.mode] || '')}). Change it if the guest moves it.` : 'Choose how and when it is recorded.'}</p>
       <div class="cs-modes">${Object.entries(MODES).map(([k, n]) => `<label><input type="radio" name="csMode" value="${k}" ${(p.mode || 'zoom') === k ? 'checked' : ''}> ${n}</label>`).join('')}</div>
       <label>Date and time (your time — shown to the team in ET)</label><input class="cs-in" type="datetime-local" id="csAt" value="${esc(dtLocal(p.recording_at))}">
       <label id="csZoomL" ${(p.mode || 'zoom') === 'zoom' ? '' : 'hidden'}>Zoom link</label><input class="cs-in" id="csZoom" ${(p.mode || 'zoom') === 'zoom' ? '' : 'hidden'} style="width:100%" placeholder="https://zoom.us/j/…" value="${esc(p.zoom_link || '')}">
-      <div class="row" style="margin-top:8px"><button class="cs-btn dark" data-pod="schedule">${p.stage === 'scheduled' ? 'Save changes' : 'Book podcast'}</button>${p.stage === 'client_approved' ? '<button class="cs-btn" data-pod="declined">Client declined</button>' : ''}</div>`;
-    else if (['recorded', 'editing', 'in_review', 'to_publish'].includes(p.stage)) {
+      <div class="row" style="margin-top:8px">${B('data-pod="schedule"', 'cal', p.stage === 'scheduled' ? 'Save changes' : 'Book podcast', 'dark')}${p.stage === 'client_approved' ? B('data-pod="declined"', '', 'Client declined') : ''}</div>`;
+    if (['recorded', 'editing', 'in_review', 'to_publish'].includes(p.stage)) {
       const late = p.stage === 'editing' && p.editing_eta && dateOnly(p.editing_eta) < today0();
-      next = `<p>${{ recorded: 'Recorded — editing starts soon.', editing: `Editing${p.editing_eta ? ` — expected ready <b>${esc(fmtD(dateOnly(p.editing_eta)))}</b>${late ? ' <span style="color:#DC2626">(late — admin is following up)</span>' : ''}` : ''}.`, in_review: 'Edit finished — admin is checking it.', to_publish: 'You told the client. The admin publishes it next.' }[p.stage]}</p><p class="mute" style="margin:0">Nothing to do now — you can tell the client where it stands.</p>`;
-    } else if (p.stage === 'ready_for_client') next = `${wait(ago(p.updated_at), 1)}<p>The podcast is edited and approved. Share these with the client and tell them <b>“your podcast is ready to publish”</b>.</p>
-      <div class="cs-doclinks">${safe(p.youtube_url) ? `<a class="cs-btn sm" href="${esc(p.youtube_url)}" target="_blank" rel="noopener">▶ YouTube (unlisted)</a><button class="cs-btn sm" data-copy="${esc(p.youtube_url)}">${I('copy')} Copy YouTube link</button>` : ''}${safe(p.social_url) ? `<a class="cs-btn sm" href="${esc(p.social_url)}" target="_blank" rel="noopener">Social post</a>` : ''}</div>
-      <div class="row" style="margin-top:8px"><button class="cs-btn dark" data-pod="told">${I('check')} I told the client</button></div>`;
-    else if (p.stage === 'published') next = `<p>Published 🎉${safe(p.published_url) ? ` — <a style="text-decoration:underline" href="${esc(p.published_url)}" target="_blank" rel="noopener">open the episode</a>` : ''}</p>`;
-    else if (p.stage === 'declined') next = '<p>The client declined the podcast.</p>';
-    return `<div class="cs-pod"><h4>${I('mic')} Podcast journey</h4>${steps}<div class="cs-next"><div class="lb">NEXT STEP</div>${next}</div></div>`;
+      return `${head({ recorded: 'Recorded', editing: 'In editing', in_review: 'Edit being checked', to_publish: 'Publishing' }[p.stage])}
+        ${p.stage === 'editing' && p.editing_eta ? `<p>Expected ready <b>${esc(fmtD(dateOnly(p.editing_eta)))}</b>${late ? ' <span style="color:#DC2626">— late, the admin is following up</span>' : ''}.</p>` : ''}
+        <p class="mute" style="margin:0">Nothing to do now — you can tell the client where it stands. You’ll see the next step here.</p>`;
+    }
+    if (p.stage === 'ready_for_client') return `${head('Tell the client it’s ready')}${wait(ago(p.updated_at), 1)}<p>Share these with the client and tell them <b>“your podcast is ready to publish”</b>.</p>
+      <div class="cs-doclinks">${safe(p.youtube_url) ? `<a class="cs-btn sm" href="${esc(p.youtube_url)}" target="_blank" rel="noopener">▶ YouTube (unlisted)</a><button class="cs-btn sm" data-copy="${esc(p.youtube_url)}">${I('copy')} Copy YouTube link</button>` : ''}${safe(p.social_url) ? `<a class="cs-btn sm" href="${esc(p.social_url)}" target="_blank" rel="noopener">Social post</a><button class="cs-btn sm" data-copy="${esc(p.social_url)}">${I('copy')} Copy post link</button>` : ''}</div>
+      <div class="row" style="margin-top:8px">${B('data-pod="told"', 'check', 'I told the client', 'dark')}</div>`;
+    if (p.stage === 'published') return `${head('Published 🎉')}${safe(p.published_url) ? `<p><a style="text-decoration:underline" href="${esc(p.published_url)}" target="_blank" rel="noopener">Open the episode</a> — a good moment to offer the next package.</p>` : ''}`;
+    return `${head('Client declined')}<p>The client declined the podcast.</p>`;
   }
   function timeline(l) {
     const items = [];
@@ -227,24 +295,33 @@ const TZ = 'America/Toronto';
     items.forEach((it) => { const k = dayKey(it.at); if (!groups.length || groups[groups.length - 1].k !== k) groups.push({ k, at: it.at, items: [] }); groups[groups.length - 1].items.push(it); });
     groups.forEach((g) => {
       if (prev) { const gap = Math.round((new Date(prev.k + 'T12:00') - new Date(g.k + 'T12:00')) / 864e5); if (gap > 1) out += `<div class="cs-gap"><span>↓ ${gap} days before</span></div>`; }
-      out += `<div class="cs-day">${fmtDay(g.at)}</div>` + g.items.map(row).join('');
+      out += `<div class="cs-day">${fmtDay(g.at)}</div>` + g.items.map((it) => row(it, l)).join('');
       prev = g;
     });
     return out;
   }
-  function row(it) {
+  function row(it, l) {
     if (it.e) {
-      const e = it.e;
-      return `<div class="cs-it"><span class="dot pod">${I('mic')}</span><div><div class="t">${esc(POD_TITLE[e.stage] || 'Podcast update')}<span class="tg pod">Podcast</span></div>
-        <div class="s">${esc(e.note.replace(/\s*\(by [^)]*\)\s*$/, ''))}</div><div class="w">${esc(fmtDT(e.at))}</div></div></div>`;
+      const e = it.e, p = l.pod || {}, docs = p.docs || [];
+      let extra = '';
+      if (e.stage === 'with_sales') extra = `<div class="cs-doclinks">${docs.filter((d) => safe(d.url)).map((d) => `<a class="cs-btn sm" href="${esc(d.url)}" target="_blank" rel="noopener">${I('note')} ${d.kind === 'guest' ? 'Guest doc' : 'Host doc'}</a>`).join('')}</div>`;
+      if (e.stage === 'ready_for_client') extra = `<div class="cs-doclinks">${safe(p.youtube_url) ? `<a class="cs-btn sm" href="${esc(p.youtube_url)}" target="_blank" rel="noopener">▶ YouTube (unlisted)</a>` : ''}${safe(p.social_url) ? `<a class="cs-btn sm" href="${esc(p.social_url)}" target="_blank" rel="noopener">Social post</a>` : ''}</div>`;
+      return `<div class="cs-it"><span class="dot pod">${I('mic')}</span><div><div class="t">${esc(POD_TITLE[e.stage] || 'Podcast update')}<span class="tg pod">Podcast</span><span class="actor">${esc(ACTOR[e.stage] || '')}</span></div>
+        <div class="s">${esc(e.note.replace(/\s*\(by [^)]*\)\s*$/, ''))}</div><div class="w">${esc(fmtDT(e.at))}</div>${extra}</div></div>`;
     }
     const a = it.a, fu = a.follow_up_at ? `<span class="cs-fu ${a.follow_up_done ? 'done' : 'open'}">${a.follow_up_done ? '✓ ' : ''}Follow-up: ${esc(fmtD(dateOnly(a.follow_up_at)))}${a.follow_up_done ? ' · done' : ''}</span>` : '';
-    const ic = { email: ['mail', ''], call: ['phone', ''], meeting: ['cal', 'meet'], response: ['msg', 'resp'], status: ['swap', 'stat'], podcast: ['mic', 'pod'] }[a.kind];
-    const title = { email: `Email #${a.num || 1}`, call: `Call #${a.num || 1}`, meeting: 'Meeting', response: 'Response', status: 'Status changed', podcast: a.subject || 'Podcast' }[a.kind];
-    const tag = a.kind === 'podcast' ? '<span class="tg pod">Podcast</span>' : a.touch ? `<span class="tg ${a.touch === 'First Touch' ? 'first' : ''}">${esc(a.touch)}</span>` : a.closing ? '<span class="tg">Closing</span>' : '';
-    const sub = a.kind === 'status' ? a.outcome : a.kind === 'call' ? a.outcome : a.kind === 'podcast' ? a.note : a.subject;
+    const podEmail = ['form_link', 'guest_link'].includes(a.purpose);
+    const ic = { email: ['mail', podEmail ? 'pod' : ''], call: ['phone', ''], meeting: ['cal', 'meet'], response: ['msg', 'resp'], status: ['swap', 'stat'], podcast: ['mic', 'pod'] }[a.kind];
+    const title = { email: a.num ? `Email #${a.num}` : 'Email', call: `Call #${a.num || 1}`, meeting: 'Meeting', response: 'Reply', status: 'Status changed', podcast: a.subject || 'Podcast' }[a.kind];
+    const tag = a.kind === 'podcast' ? '<span class="tg pod">Podcast</span>' : a.touch ? `<span class="tg ${a.touch === 'First Touch' ? 'first' : podEmail ? 'pod' : ''}">${esc(a.touch)}</span>` : a.closing ? '<span class="tg">Closing</span>' : '';
+    const lines = [];
+    if (a.kind === 'status') lines.push(a.outcome);
+    else if (a.kind === 'call') lines.push(a.outcome);
+    else if (a.kind === 'response') { if (a.outcome) lines.push(`<b>${esc(a.outcome)}</b>`); if (a.subject) lines.push(esc(a.subject)); }
+    else if (a.kind === 'meeting') { if (a.subject) lines.push(esc(a.subject)); if (a.meeting_at) lines.push(`${esc(a.outcome || 'Meeting')} · ${esc(et(a.meeting_at))}`); else if (a.outcome) lines.push(esc(a.outcome)); }
+    else if (a.subject) lines.push(esc(a.subject));
     return `<div class="cs-it"><span class="dot ${ic[1]}">${I(ic[0])}</span><div><div class="t">${esc(title)}${tag}</div>
-      ${sub ? `<div class="s">${esc(sub)}</div>` : ''}${a.kind !== 'podcast' && a.kind !== 'status' && a.note ? `<div class="s mute">${esc(a.note)}</div>` : ''}
+      ${lines.map((x) => `<div class="s">${a.kind === 'status' || a.kind === 'call' ? esc(x) : x}</div>`).join('')}${a.note && a.kind !== 'podcast' ? `<div class="s mute">${esc(a.note)}</div>` : ''}
       <div class="w">${esc(fmtDT(a.created_at))}</div>${fu}</div></div>`;
   }
   function leadPage(l) {
@@ -261,7 +338,7 @@ const TZ = 'America/Toronto';
         <div class="cs-acts"><div><button class="cs-btn dark" data-m="log">${I('plus')} Log Activity</button><button class="cs-btn" data-m="status">${I('swap')} Change Status</button><button class="cs-btn" data-copydetails>${I('copy')} Copy Details</button><button class="cs-btn" data-m="trail">${I('book')} Lead Trail</button></div>
           <div><button class="cs-btn black" data-flag>${I('flag')} ${l.flagged ? 'Flagged for Review' : 'Flag for Review'}</button><button class="cs-btn pink" data-m="black">${I('ban')} Blacklist</button></div></div></div>
       <div class="cs-grid2"><div class="cs-card"><div class="cs-tl-h">${I('phone')} Journey Timeline <small>— calls, emails, meetings${isPod(l) ? ' & podcast' : ''}</small></div>
-          <div class="cs-tl">${podBox(l)}${timeline(l)}</div></div>
+          <div class="cs-tl">${journeyBox(l)}${timeline(l)}</div></div>
         <div class="cs-card cs-notes"><div class="hd"><span style="display:flex;gap:6px;align-items:center">${I('note')} Notes</span><button data-addnote>${I('plus')} Add</button></div>
           <div class="bd">${S.ui.noting ? `<textarea class="cs-ta" id="csNote" rows="3" placeholder="Context, reminders, observations…"></textarea><div style="display:flex;gap:6px;margin:6px 0 10px"><button class="cs-btn dark sm" data-savenote>Save</button><button class="cs-btn sm" data-addnote>Cancel</button></div>` : ''}
           ${(l.notes || []).length ? l.notes.map((n) => `<div class="cs-note">${esc(n.body)}<small>${esc(n.by_name || '')} · ${esc(fmtDT(n.created_at))}</small></div>`).join('') : S.ui.noting ? '' : '<div class="cs-empty" style="padding:16px 0"><b style="margin-top:0;font-weight:500;color:#5B7088">No notes yet.</b>Add a note to record context, reminders, or observations.</div>'}</div></div></div>
@@ -339,19 +416,57 @@ const TZ = 'America/Toronto';
   // ---------- modals ----------
   function modal(html) { document.getElementById('csModal').innerHTML = `<div class="cs-modal" data-close-bg><div class="cs-dlg" role="dialog" aria-modal="true">${html}</div></div>`; }
   const closeModal = () => { const m = document.getElementById('csModal'); if (m) m.innerHTML = ''; };
-  function logModal(l, kind = 'call') {
+  const PURPOSES = [['invite', 'Invite', 'Exclusive Podcast Guest Invite: Earned Media Opportunity'], ['followup', 'Follow-up', 'Following up on the podcast invite'],
+    ['form_link', 'Podcast form link', 'Next step: your podcast guest form'], ['guest_link', 'Guest doc link', 'Your podcast questions'], ['other', 'Other', '']];
+  const REPLIES = [['Interested — wants details', 'moves the lead to Contacted'], ['Said yes — let\'s do it', 'moves the lead to Converted — next: send the podcast form link'],
+    ['Asked to talk later', 'moves the lead to Follow Up'], ['Not interested', 'moves the lead to Lost']];
+  const CALLS = OUTCOMES.map((o) => [o, { 'Reached — spoke with them': 'moves the lead to Contacted', 'Meeting booked': 'moves the lead to Contacted', 'Not interested': 'log their “no” as a reply to close the lead' }[o] || '']);
+  // opts: { purpose, outcome } preset by the Next-step buttons
+  function logModal(l, kind = 'call', opts = {}) {
     S.ui.logKind = kind;
     const t = (k, ic, n) => `<button data-logkind="${k}" aria-pressed="${kind === k}">${I(ic)}${n}</button>`;
-    const body = { call: `<label class="cs-fl">Outcome</label><div class="cs-outs">${OUTCOMES.map((o, i) => `<label><input type="radio" name="csOut" value="${esc(o)}" ${i ? '' : 'checked'}> ${o}</label>`).join('')}</div>`,
-      email: `<label class="cs-fl">Email subject</label><input class="cs-in" id="csSubj" placeholder="e.g. Following up on our conversation"><label style="display:flex;gap:6px;align-items:center;margin-top:8px;font-size:11.5px"><input type="checkbox" id="csClosing"> Closing email — no follow-up needed</label>`,
-      meeting: `<label class="cs-fl">Meeting</label><input class="cs-in" id="csSubj" placeholder="e.g. Podcast discussion call">`,
-      response: `<label class="cs-fl">What did they say?</label><input class="cs-in" id="csSubj" placeholder="e.g. Interested — asked for dates">` }[kind];
+    const okPurpose = (k) => k === 'form_link' ? l.status === 'converted' && !l.pod : k === 'guest_link' ? l.pod?.stage === 'with_sales' : true;
+    const purpose = opts.purpose && okPurpose(opts.purpose) ? opts.purpose : (realActs(l).some((a) => a.kind === 'email') ? 'followup' : 'invite');
+    const radios = (name, list, pick) => `<div class="cs-outs">${list.map(([o, h], i) => `<label><input type="radio" name="${name}" value="${esc(o)}" ${(pick ? o === pick : !i) ? 'checked' : ''}> <span>${esc(o)}${h ? `<small class="mute"> — ${esc(h)}</small>` : ''}</span></label>`).join('')}</div>`;
+    const body = {
+      call: `<label class="cs-fl">Outcome</label>${radios('csOut', CALLS, opts.outcome)}`,
+      email: `<label class="cs-fl">What was this email?</label><div class="cs-purp">${PURPOSES.filter(([k]) => okPurpose(k)).map(([k, n]) => `<label><input type="radio" name="csPurpose" value="${k}" ${k === purpose ? 'checked' : ''}> ${n}</label>`).join('')}</div>
+        <label class="cs-fl">Email subject</label><input class="cs-in" id="csSubj" value="${esc((PURPOSES.find(([k]) => k === purpose) || [])[2] || '')}" placeholder="e.g. Following up on our conversation">
+        <p class="cs-hint" id="csPurpHint">${purposeHint(purpose)}</p>
+        <label style="display:flex;gap:6px;align-items:center;margin-top:4px;font-size:11.5px"><input type="checkbox" id="csClosing"> Closing email — no follow-up needed</label>`,
+      meeting: `<label class="cs-fl">Meeting</label><input class="cs-in" id="csSubj" placeholder="e.g. Podcast discussion call">
+        <label class="cs-fl">When</label><input class="cs-in" type="datetime-local" id="csMeetAt">${radios('csOut', [['Meeting booked', 'moves the lead to Contacted'], ['Meeting held', 'moves the lead to Qualified']], opts.outcome)}`,
+      response: `<label class="cs-fl">What did they say?</label>${radios('csOut', REPLIES, opts.outcome)}<label class="cs-fl">Their words (optional)</label><input class="cs-in" id="csSubj" placeholder="e.g. Happy to join in January">` }[kind];
+    const chip = (n, lbl) => { const d = new Date(); d.setDate(d.getDate() + n); return `<button class="cs-btn sm" data-fuin="${iso(d)}">${lbl}</button>`; };
     modal(`<div class="hd">Log Activity — ${esc(l.name)}<button data-close aria-label="Close">${I('x')}</button></div><div class="bd">
-      <div class="cs-tabs">${t('call', 'phone', 'Call')}${t('email', 'mail', 'Email')}${t('meeting', 'cal', 'Meeting')}${t('response', 'msg', 'Response')}</div>
-      ${l.follow_up_at ? `<label class="cs-check"><input type="checkbox" id="csIsFu" checked> This is a follow-up to the scheduled follow-up on <b>${esc(l.follow_up_at)}</b></label>` : ''}
+      <div class="cs-tabs">${t('call', 'phone', 'Call')}${t('email', 'mail', 'Email')}${t('meeting', 'cal', 'Meeting')}${t('response', 'msg', 'Reply')}</div>
+      ${l.follow_up_at ? `<label class="cs-check"><input type="checkbox" id="csIsFu" checked> This is a follow-up to the scheduled follow-up on <b>${esc(fmtD(dateOnly(l.follow_up_at)))}</b></label>` : ''}
       ${body}<div style="margin-top:10px"><button class="cs-btn sm" data-shownote>+ Add a note</button><textarea class="cs-ta" id="csLogNote" rows="2" hidden style="margin-top:6px"></textarea></div>
-      <label class="cs-fl">Follow-up date * (required)</label><input class="cs-in" type="date" id="csFu"><div class="cs-req" id="csFuReq">⚠ Required — commit to a follow-up before saving</div></div>
+      <div id="csFuBox"><label class="cs-fl">Next follow-up date <span id="csFuStar">* (required)</span></label><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><input class="cs-in" type="date" id="csFu">${chip(2, '+2 days')}${chip(3, '+3 days')}${chip(7, '+1 week')}</div><div class="cs-req" id="csFuReq">⚠ Required — commit to a follow-up before saving</div></div></div>
       <div class="ft"><button class="cs-btn" data-close>Cancel</button><button class="cs-btn dark" data-savelog>Save</button></div>`);
+    fuRule();
+  }
+  const purposeHint = (k) => ({ invite: 'First podcast guest invite. Moves a New lead to Attempted.', followup: 'Follow-up on the invite or a reminder.',
+    form_link: 'Ticks “Form link sent” on the podcast journey. No follow-up date needed.', guest_link: 'Ticks “Guest link sent” on the podcast journey. No follow-up date needed.', other: '' }[k] || '');
+  // a follow-up date is needed unless the activity closes the loop
+  function fuRule() {
+    const out = document.querySelector('#csModal input[name=csOut]:checked')?.value, pur = document.querySelector('#csModal input[name=csPurpose]:checked')?.value;
+    const closing = document.getElementById('csClosing')?.checked;
+    const free = closing || ['Said yes — let\'s do it', 'Not interested'].includes(out) || ['form_link', 'guest_link'].includes(pur);
+    const star = document.getElementById('csFuStar'), req = document.getElementById('csFuReq');
+    if (star) star.textContent = free ? '(optional)' : '* (required)'; if (req) req.hidden = free || !!document.getElementById('csFu')?.value;
+    return free;
+  }
+  const STATUS_HELP = { new: 'Not contacted yet', attempted: 'Emailed or called — no reply yet', contacted: 'They replied or you spoke', follow_up: 'Talk again later — set the date',
+    qualified: 'Interested — details being worked out', converted: 'Said yes — the podcast steps start', lost: 'Not interested — no further action' };
+  function statusModal(l) {
+    modal(`<div class="hd">Change Status — ${esc(l.name)}<button data-close aria-label="Close">${I('x')}</button></div><div class="bd">
+      <p style="margin-top:0">Logging calls, emails and replies moves the status for you. Use this when the situation changes another way.</p>
+      <div class="cs-outs">${Object.entries(STATUS).map(([k, n]) => `<label class="${l.status === k ? 'cur' : ''}"><input type="radio" name="csNewSt" value="${k}" ${l.status === k ? 'checked' : ''}> ${pill(k)} <small class="mute">${STATUS_HELP[k]}${l.status === k ? ' · current' : ''}</small></label>`).join('')}</div>
+      <div id="csConvGoal" hidden><label class="cs-fl">Converted for</label><select class="cs-sel" id="csStGoal">${GOALS.map((g) => `<option ${(l.goal || GOALS[0]) === g ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
+      <div id="csStFu" hidden><label class="cs-fl">Talk again on</label><input class="cs-in" type="date" id="csStFuD" value="${esc(l.follow_up_at || '')}"></div>
+      <label class="cs-fl">Note (optional)</label><input class="cs-in" id="csStNote" placeholder="Why it changed"></div>
+      <div class="ft"><button class="cs-btn" data-close>Cancel</button><button class="cs-btn dark" data-savestatus>Save</button></div>`);
   }
 
   // ---------- events ----------
@@ -359,7 +474,7 @@ const TZ = 'America/Toronto';
     if (!S || !el()) return;
     const t = e.target, c = (s) => t.closest(s);
     if (c('#csExit')) { e.preventDefault(); const f = S.onExit; close(); f && f(); return; }
-    if (c('#csOut')) return S.onLogout && S.onLogout();
+    if (c("#csLogout")) return S.onLogout && S.onLogout();
     if (t.matches('[data-close-bg]') || c('[data-close]')) return closeModal();
     const nav = c('[data-nav]'); if (nav) { S.ui.status = ''; S.ui.noting = false; return go(nav.dataset.nav); }
     const k = c('[data-kpi]'); if (k) { const v = k.dataset.kpi; S.ui.status = { all: '', progress: 'progress' }[v] ?? v; S.ui.pg = 0; return go('leads'); }
@@ -387,23 +502,30 @@ const TZ = 'America/Toronto';
     const m = c('[data-m]'); if (m) {
       const k2 = m.dataset.m;
       if (k2 === 'log') return logModal(l);
-      if (k2 === 'status') return modal(`<div class="hd">Change Status — ${esc(l.name)}<button data-close aria-label="Close">${I('x')}</button></div><div class="bd"><p>The system automatically sets <b>New → Attempted → Contacted</b> as you log calls and emails. Use this to manually override the status when the situation changes.</p><label class="cs-fl">Set status to</label><select class="cs-sel" id="csNewSt"><option value="">Select new status...</option>${Object.entries(STATUS).map(([k3, n]) => `<option value="${k3}">${n}</option>`).join('')}</select></div><div class="ft"><button class="cs-btn" data-close>Cancel</button><button class="cs-btn dark" data-savestatus>Save</button></div>`);
+      if (k2 === 'status') return statusModal(l);
       if (k2 === 'trail') return modal(trail(l));
       if (k2 === 'black') return modal(`<div class="hd">Blacklist ${esc(l.company || l.name)}?<button data-close aria-label="Close">${I('x')}</button></div><div class="bd"><p>The company goes on the Do Not Contact list for the whole team and this lead is marked <b>Lost</b>.</p><label class="cs-fl">Reason</label><input class="cs-in" id="csBReason" placeholder="e.g. Asked not to be contacted"></div><div class="ft"><button class="cs-btn" data-close>Cancel</button><button class="cs-btn pink" data-saveblack>Add to blacklist</button></div>`);
       if (k2 === 'addblack') return modal(`<div class="hd">Add Company<button data-close aria-label="Close">${I('x')}</button></div><div class="bd"><label class="cs-fl">Company name</label><input class="cs-in" id="csBC"><label class="cs-fl">Website</label><input class="cs-in" id="csBW" placeholder="https://"><label class="cs-fl">Reason</label><input class="cs-in" id="csBR"></div><div class="ft"><button class="cs-btn" data-close>Cancel</button><button class="cs-btn dark" data-saveaddblack>Add Company</button></div>`);
     }
     if (c('[data-addlead]')) return modal(`<div class="hd">Add Lead<button data-close aria-label="Close">${I('x')}</button></div><div class="bd">${[['name', 'Full name *'], ['title', 'Title'], ['company', 'Company'], ['industry', 'Industry'], ['email', 'Email'], ['phone', 'Phone'], ['website', 'Website'], ['linkedin', 'LinkedIn']].map(([k3, n]) => `<label class="cs-fl">${n}</label><input class="cs-in" data-nl="${k3}">`).join('')}</div><div class="ft"><button class="cs-btn" data-close>Cancel</button><button class="cs-btn dark" data-saveadd>Add Lead</button></div>`);
     const lk = c('[data-logkind]'); if (lk && l) return logModal(l, lk.dataset.logkind);
+    const lg = c('[data-lg]'); if (lg && l) { const [kind, x] = lg.dataset.lg.split(/:(.*)/s); return logModal(l, kind, kind === 'email' ? { purpose: x } : { outcome: x }); }
+    const stb = c('[data-st]'); if (stb && l) { if (await act(l.id, 'status', { status: stb.dataset.st })) { draw(); toast('Status: ' + STATUS[stb.dataset.st]); } return; }
+    const fi = c('[data-fuin]'); if (fi) { document.getElementById('csFu').value = fi.dataset.fuin; fuRule(); return; }
     if (c('[data-shownote]')) { const n = document.getElementById('csLogNote'); n.hidden = !n.hidden; return; }
     if (c('[data-savelog]') && l) {
       const kind = S.ui.logKind, closing = document.getElementById('csClosing')?.checked, fu = document.getElementById('csFu').value;
-      if (!fu && !closing) return toast('Commit to a follow-up date before saving');
+      if (!fu && !fuRule()) return toast('Commit to a follow-up date before saving');
+      const out = document.querySelector('#csModal input[name=csOut]:checked')?.value || null, meetAt = document.getElementById('csMeetAt')?.value;
       const p = { kind, follow_up_at: fu || null, closing: !!closing, is_followup: !!document.getElementById('csIsFu')?.checked, note: document.getElementById('csLogNote').value.trim(),
-        subject: document.getElementById('csSubj')?.value.trim() || null, outcome: kind === 'call' ? document.querySelector('input[name=csOut]:checked')?.value : null };
-      if (await act(l.id, 'log', p)) { closeModal(); draw(); toast('Activity logged'); }
+        subject: document.getElementById('csSubj')?.value.trim() || null, outcome: ['call', 'response', 'meeting'].includes(kind) ? out : null,
+        purpose: kind === 'email' ? document.querySelector('#csModal input[name=csPurpose]:checked')?.value || null : null, meeting_at: meetAt ? new Date(meetAt).toISOString() : null };
+      S.ui.scroll = document.getElementById('csBody').scrollTop;
+      if (await act(l.id, 'log', p)) { closeModal(); draw(); const nl = lead(l.id); toast(nl.status !== l.status ? `Logged — status is now ${STATUS[nl.status]}` : 'Activity logged'); }
       return;
     }
-    if (c('[data-savestatus]') && l) { const v = document.getElementById('csNewSt').value; if (!v) return toast('Pick a status'); if (await act(l.id, 'status', { status: v })) { closeModal(); draw(); toast('Status changed'); } return; }
+    if (c('[data-savestatus]') && l) { const v = document.querySelector('#csModal input[name=csNewSt]:checked')?.value; if (!v || v === l.status) return toast('Pick a different status');
+      if (await act(l.id, 'status', { status: v, goal: v === 'converted' ? document.getElementById('csStGoal').value : null, follow_up_at: v === 'follow_up' ? document.getElementById('csStFuD').value : null, note: document.getElementById('csStNote').value.trim() })) { closeModal(); draw(); toast('Status: ' + STATUS[v]); } return; }
     if (c('[data-saveblack]') && l) { if (await act(l.id, 'blacklist', { reason: document.getElementById('csBReason').value.trim() })) { closeModal(); draw(); toast('Added to the blacklist'); } return; }
     if (c('[data-saveaddblack]')) { try { await rpc('crm_blacklist_add', { p_company: document.getElementById('csBC').value, p_website: document.getElementById('csBW').value, p_reason: document.getElementById('csBR').value }); await load(); closeModal(); draw(); toast('Company added'); } catch (er) { toast(er.message); } return; }
     if (c('[data-saveadd]')) { const p = {}; document.querySelectorAll('[data-nl]').forEach((i) => (p[i.dataset.nl] = i.value)); try { const r = await rpc('crm_lead_add', { p }); await load(); closeModal(); go('lead', r.id); toast('Lead added'); } catch (er) { toast(er.message); } return; }
@@ -450,6 +572,9 @@ const TZ = 'America/Toronto';
     if (id === 'csSDay' && v) { S.ui.sday = v; sheetPage(); }
     if (id === 'csGoal' && l) { if (await act(l.id, 'goal', { goal: v })) { draw(); toast('Goal saved'); } }
     if (id === 'csPrio' && l) { if (await act(l.id, 'priority', { priority: v })) { draw(); toast('Priority saved'); } }
+    if (e.target.name === 'csPurpose') { const pp = PURPOSES.find(([k]) => k === v); const sj = document.getElementById('csSubj'); if (sj && pp) sj.value = pp[2]; document.getElementById('csPurpHint').textContent = purposeHint(v); fuRule(); }
+    if (e.target.name === 'csOut' || id === 'csClosing' || id === 'csFu') fuRule();
+    if (e.target.name === 'csNewSt') { document.getElementById('csConvGoal').hidden = v !== 'converted'; document.getElementById('csStFu').hidden = v !== 'follow_up'; }
     if (e.target.name === 'csMode') { const z = document.getElementById('csZoom'), zl = document.getElementById('csZoomL'); const on = v === 'zoom'; if (z) z.hidden = !on; if (zl) zl.hidden = !on; }
   }
   function csv(name, rows) {
