@@ -585,7 +585,7 @@ const TZ = 'America/Toronto';
   function close() { if (S?.timer) clearInterval(S.timer); S = null; el()?.remove(); document.body.style.overflow = ''; }
   return {
     async mount(opts) {
-      close();
+      window.CrewApp?.close(); close();
       S = { page: 'overview', leadId: null, ui: { work: 'Working' }, data: null, ...opts };
       const root = document.createElement('div'); root.id = 'csApp'; document.body.appendChild(root); document.body.style.overflow = 'hidden';
       root.innerHTML = '<div style="margin:auto;color:#8096AD">Loading…</div>';
