@@ -115,12 +115,12 @@ window.CrewApp = (() => {
   }
 
   // ---------- one job ----------
-  const E_STEPS = [['recorded', 'Recorded'], ['editing', 'Editing'], ['in_review', 'With admin'], ['ready_for_client', 'Approved'], ['to_publish', 'Client told'], ['published', 'Published']];
-  const S_STEPS = [['client_approved', 'Guest OK'], ['scheduled', 'Booked'], ['recorded', 'Recorded'], ['editing', 'In editing']];
+  const E_STEPS = [['recorded', 'Recorded'], ['editing', 'Editing started'], ['in_review', 'Sent for review'], ['ready_for_client', 'Approved'], ['to_publish', 'Client told'], ['published', 'Published']];
+  const S_STEPS = [['client_approved', 'Guest OK'], ['scheduled', 'Booked'], ['recorded', 'Recorded'], ['editing', 'Editing started']];
   function steps(r) {
     const list = S.role === 'editor' ? E_STEPS : S_STEPS, at = list.findIndex(([k]) => k === (S.role === 'studio' && !['client_approved', 'scheduled', 'recorded'].includes(r.stage) ? 'editing' : r.stage));
     const dates = {}; (r.events || []).slice().reverse().forEach((e) => { if (!dates[e.stage]) dates[e.stage] = e.at; });
-    return `<div class="cs-lane"><span class="cs-lanel">${S.role === 'editor' ? 'Edit' : 'Session'}</span><ol class="cs-steps">${list.map(([k, n], i) => `<li class="${i < at || r.stage === 'published' ? 'done' : i === at ? 'now' : ''}"><span>${n}</span><small>${i <= at && dates[k] ? new Date(dates[k]).toLocaleDateString('en-US', { timeZone: TZ, month: 'short', day: 'numeric' }) : ''}</small></li>`).join('')}</ol></div>`;
+    return `<div class="cs-lane"><span class="cs-lanel">${S.role === 'editor' ? 'Edit' : 'Session'}</span><ol class="cs-steps">${list.map(([k, n], i) => `<li class="${i <= at ? 'done' : i === at + 1 ? 'now' : ''}"><span>${n}</span><small>${i <= at && dates[k] ? new Date(dates[k]).toLocaleDateString('en-US', { timeZone: TZ, month: 'short', day: 'numeric' }) : ''}</small></li>`).join('')}</ol></div>`;
   }
   function next(r) {
     const head = (t, who) => `<div class="lb">NEXT STEP <span class="who">Now with: ${esc(who)}</span></div><p><b>${t}</b></p>`;

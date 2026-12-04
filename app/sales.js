@@ -38,8 +38,8 @@ window.SalesApp = (() => {
     ['podcast_meetings', 'Podcast Discussion Meeting Scheduled'], ['email_interview', 'Email Interview'], ['new_calls', 'New Calls Made']];
   // podcast journey after "Converted" (same steps the admin sees)
   const STEPS = [['converted', 'Converted'], ['form_sent', 'Form link sent'], ['new', 'Form filled'], ['docs_ready', 'Docs ready'], ['guest_link_sent', 'Guest link sent'],
-    ['client_approved', 'Guest OK'], ['scheduled', 'Booked'], ['recorded', 'Recorded'], ['editing', 'Editing'], ['in_review', 'Admin check'],
-    ['ready_for_client', 'Ready for client'], ['to_publish', 'Client told'], ['published', 'Published']];
+    ['client_approved', 'Guest OK'], ['scheduled', 'Booked'], ['recorded', 'Recorded'], ['editing', 'Editing started'], ['in_review', 'Sent for review'],
+    ['ready_for_client', 'Approved for client'], ['to_publish', 'Client told'], ['published', 'Published']];
   const POD_TITLE = { new: 'Podcast form filled', docs_ready: 'Docs ready', with_sales: 'Docs sent to you', guest_link_sent: 'Guest link sent', client_approved: 'Guest said OK',
     scheduled: 'Podcast booked', recorded: 'Podcast recorded', editing: 'Editing', in_review: 'Admin check', ready_for_client: 'Ready for client', to_publish: 'Client told', published: 'Published', declined: 'Client declined' };
   const POD_NOW = { with_sales: 'Docs ready — send the guest link', guest_link_sent: 'Guest link sent', client_approved: 'Guest OK — book it', scheduled: 'Booked', recorded: 'Recorded',
@@ -225,8 +225,9 @@ const TZ = 'America/Toronto';
     const oNow = l.status === 'converted' ? -1 : Math.min(oDone + 1, OUT_STEPS.length - 1);
     const pod = isPod(l), step = podStep(l), pAt = POD_STEPS.findIndex(([k]) => k === step);
     const pd = podDates(l);
-    const pDone = step === 'converted' ? -1 : step === 'published' ? POD_STEPS.length - 1 : pAt - 1;
-    const pNow = step === 'converted' ? 0 : step === 'published' ? -1 : pAt;
+    // a step is done once it has happened; the next one is "now"
+    const pDone = step === 'converted' ? -1 : pAt;
+    const pNow = step === 'converted' ? 0 : step === 'published' || step === 'declined' ? -1 : pAt + 1;
     const bars = bar('Outreach', OUT_STEPS, lost ? oDone : (l.status === 'converted' ? OUT_STEPS.length - 1 : oDone), lost ? -1 : oNow, od)
       + (pod || l.status === 'converted' ? bar('Podcast', POD_STEPS, pDone, pNow, pd) : bar('Podcast', POD_STEPS, -1, -1, {}, true));
     return `<div class="cs-pod">${bars}<div class="cs-next">${nextStep(l)}</div></div>`;
@@ -253,7 +254,7 @@ const TZ = 'America/Toronto';
   }
   function podNext(l) {
     const p = l.pod, step = podStep(l), [who, what] = NOW_WITH[p?.stage || step] || ['You', ''];
-    const head = (t) => `<div class="lb">NEXT STEP <span class="who">Now with: ${esc(who)}</span></div><p><b>${t}</b> <span class="mute">— ${esc(what)}</span></p>`;
+    const head = (t) => `<div class="lb">NEXT STEP <span class="who">Now with: ${esc(who)}</span></div><p><b>${t}</b>${who !== 'You' ? ` <span class="mute">— ${esc(who.toLowerCase().startsWith('guest') ? 'the guest ' : '')}${esc(what)}</span>` : ''}</p>`;
     const docs = (p?.docs || []), g = docs.find((d) => d.kind === 'guest'), h = docs.find((d) => d.kind === 'host');
     const links = `<div class="cs-doclinks">${safe(g?.url) ? `<a class="cs-btn sm" href="${esc(g.url)}" target="_blank" rel="noopener">${I('note')} Guest doc</a><button class="cs-btn sm" data-copy="${esc(g.url)}">${I('copy')} Copy guest link</button>` : '<span class="mute" style="font-size:11.5px">Guest doc link from info@ arrives here within 5 minutes…</span>'}${safe(h?.url) ? `<a class="cs-btn sm" href="${esc(h.url)}" target="_blank" rel="noopener">${I('note')} Host doc</a>` : ''}</div>`;
     const wait = (days, lim) => days >= lim ? `<div class="warn">Waiting <b>${days} days</b> on this step — follow up with the client today.</div>` : '';
@@ -288,7 +289,8 @@ const TZ = 'America/Toronto';
     const items = [];
     (l.acts || []).forEach((a) => items.push({ at: a.created_at, a }));
     (l.pod?.events || []).forEach((e) => items.push({ at: e.at, e }));
-    items.sort((x, y) => new Date(y.at) - new Date(x.at));
+    // newest first; a status change made by the same action shows above it
+    items.sort((x, y) => new Date(y.at) - new Date(x.at) || (y.a?.kind === 'status') - (x.a?.kind === 'status'));
     if (!items.length) return '<div class="cs-empty">No activity yet. Use <b style="display:inline">Log Activity</b> after your first call or email.</div>';
     let out = '', prev = null;
     const groups = [];

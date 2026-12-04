@@ -48,7 +48,7 @@ begin
     if v_out = 'Said yes — let''s do it' then v_new := 'converted'; end if;
     if v_out = 'Not interested' then v_new := 'lost'; end if;
     update public.crm_leads set
-      follow_up_at = case when v_new in ('lost') then null when v_fu is not null then v_fu when v_close then null else follow_up_at end,
+      follow_up_at = case when v_new in ('lost') then null when v_fu is not null then v_fu when v_purpose = 'form_link' then current_date + 3 when v_close then null else follow_up_at end,
       status = v_new, goal = case when v_new = 'converted' then coalesce(goal, 'Podcast / Interview Guest') else goal end, updated_at = now()
     where id = l.id;
     if v_purpose = 'guest_link' then perform public.sales_update(l.submission_id, 'link_sent', null, null, null, null, p_as); end if;
